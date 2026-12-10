@@ -6,6 +6,15 @@ a style. You can then render any text onto ruled notebook paper.
 
 Status: Weeks 1–3 are done (core engine, FastAPI backend, React frontend).
 
+## Quick start (one command)
+
+From the project root (`D:\Ai Handwriter`), after the backend venv is set up:
+```powershell
+npm run setup    # first time only: installs root + frontend packages
+npm run dev      # starts backend (8000) and frontend (5173) together
+```
+`npm test` runs the backend tests.
+
 ## Quick start (two terminals)
 
 ```powershell
