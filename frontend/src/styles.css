@@ -109,3 +109,21 @@ code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
 .preview.dim { opacity: 0.6; }
 .preview img { width: 100%; max-width: 640px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15); border-radius: 2px; }
 .empty { text-align: center; padding: 40px; }
+
+/* --- habits / AI additions --- */
+.badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.badge.ok { background: var(--ok-bg); color: inherit; border-color: transparent; }
+.progress { margin-top: 10px; }
+.progress > div { height: 6px; background: var(--accent); border-radius: 3px; transition: width 0.5s; }
+.progress { background: var(--accent-soft); border-radius: 3px; }
+.progress span { display: block; padding-top: 4px; background: var(--card); }
+.details { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.details h3 { font-size: 14px; margin: 6px 0 2px; }
+table.habits { border-collapse: collapse; font-size: 14px; }
+table.habits td { padding: 3px 14px 3px 0; border-bottom: 1px solid var(--border); }
+table.habits td:last-child { font-weight: 600; color: var(--accent); }
+.debug-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.debug-grid img { width: 100%; border-radius: 6px; border: 1px solid var(--border); }
+.toggles { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; font-weight: 400; }
+.toggles .check { font-weight: 400; font-size: 14px; }
+.status-line { margin: -6px 0 10px; }

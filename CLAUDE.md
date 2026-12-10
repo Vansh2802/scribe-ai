@@ -16,6 +16,23 @@ clarity over cleverness.
 4. `render.py` lays out text on paper using those glyphs and adds jitter so the
    result looks natural.
 
+## Hybrid style (three layers, can be added in any order)
+1. **Habits from free pages** (`core/learn.py`): any PDF/photo of the user's normal
+   writing. Coloured-pen ink mask (hue-filtered, drops printed headers), word blobs
+   via horizontal dilation, line grouping, then robust medians of: slant (deslant
+   search), word/letter gap, size variation, baseline wobble, line tilt, cross-out
+   rate, ink colour. No OCR: only geometry. Debug overlays are saved per style.
+2. **Letter shapes from the template** (as above).
+3. **AI letter model** (`core/glyph_model.py`): a conditional VAE (PyTorch, CPU)
+   trained on the template glyphs with augmentation. It generates new variants
+   from a real sample's latent code plus noise. Training runs in a background
+   thread (`POST /styles/{id}/train`); progress is stored in meta.json.
+- `render.py` applies the habits as ratios of x-height. Slant is applied as
+  (learned − template slant) so letters aren't leaned twice. Mistakes are typos
+  struck through at the learned rate, capped by `MISTAKE_RATE_CAP`.
+- Limits to be honest about: joined cursive is not reproduced (letters are placed
+  individually), and cross-out detection is heuristic.
+
 ## Folder map
 - `backend/app/config.py`: the single source of truth for all numbers and paths.
 - `backend/app/core/`
@@ -27,6 +44,9 @@ clarity over cleverness.
     `storage/styles/<id>/`.
   - `paper.py`: ruled, plain and grid backgrounds.
   - `render.py`: turns text into page images, plus `save_png` and `save_pdf`.
+  - `images.py`: loads any upload (JPG/PNG/PDF) as page images.
+  - `learn.py`: learns habits from free handwriting pages.
+  - `glyph_model.py`: the CVAE letter model (training and generation).
 - `backend/app/api/`: the routers (`templates`, `styles`, `generate`).
   `models/schemas.py` holds the pydantic models.
 - `backend/scripts/`: CLIs (`make_template`, `make_fake_scan`, `process_scan`,
@@ -53,6 +73,7 @@ python scripts\render_text.py --style <id> --text "..." --out storage\outputs\
 uvicorn app.main:app --reload        # docs at /docs
 python -m pytest -q
 ```
+From the project root, `npm run dev` starts both servers and `npm test` runs pytest.
 Frontend (from frontend\): `npm install`, then `npm run dev` (http://localhost:5173).
 `npm run build` checks that it compiles.
 
@@ -70,5 +91,5 @@ Frontend (from frontend\): `npm install`, then `npm run dev` (http://localhost:5
 - **Week 3 (done):** React frontend with upload, a text box, an options panel and a
   live preview.
 - **Later:** MongoDB plus user accounts, so styles belong to users.
-- **Later:** an ML-based style model (connected cursive and ligatures, learned
-  stroke variation).
+- **Done:** habits learned from free pages, and the CVAE letter model.
+- **Later:** joined cursive (needs a large generative model trained on a GPU).

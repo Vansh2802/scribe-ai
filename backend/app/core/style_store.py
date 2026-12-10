@@ -46,6 +46,9 @@ class StyleProfile:
     warnings: list[str] = field(default_factory=list)
     style_id: str = ""
     created_at: str = ""
+    # Learned from free handwriting pages (see core/learn.py); None = not learned yet.
+    habits: dict | None = None
+    habit_report: dict | None = None
 
     def by_char(self) -> dict[str, list[Glyph]]:
         """Group glyphs by character -> list of variants."""
@@ -86,10 +89,17 @@ def style_dir(style_id: str) -> Path:
 
 
 def save_style(profile: StyleProfile) -> StyleProfile:
-    """Write glyph PNGs + meta.json. Assigns style_id/created_at if missing."""
+    """Write glyph PNGs + meta.json. Assigns style_id/created_at if missing.
+
+    Saving over an existing style replaces its glyphs but keeps fields this
+    function doesn't manage (e.g. the AI model status).
+    """
     profile.style_id = profile.style_id or new_style_id()
     profile.created_at = profile.created_at or datetime.now(timezone.utc).isoformat()
     folder = style_dir(profile.style_id)
+    old_meta = load_meta(profile.style_id) if (folder / "meta.json").exists() else {}
+    if (folder / "glyphs").exists():
+        shutil.rmtree(folder / "glyphs")  # old glyphs are replaced, not mixed
     (folder / "glyphs").mkdir(parents=True, exist_ok=True)
 
     glyph_meta = []
@@ -101,6 +111,7 @@ def save_style(profile: StyleProfile) -> StyleProfile:
             "baseline_offset": g.baseline_offset,
         })
     meta = {
+        **old_meta,
         "style_id": profile.style_id,
         "name": profile.name,
         "created_at": profile.created_at,
@@ -110,6 +121,9 @@ def save_style(profile: StyleProfile) -> StyleProfile:
         "missing_chars": profile.missing_chars,
         "warnings": profile.warnings,
         "glyphs": glyph_meta,
+        "habits": profile.habits,
+        "habit_report": profile.habit_report,
+        "model_status": old_meta.get("model_status", "none"),
     }
     (folder / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return profile
@@ -133,7 +147,22 @@ def load_style(style_id: str) -> StyleProfile:
             glyphs.append(Glyph(gm["char"], gm["variant"], im.convert("RGBA"), gm["baseline_offset"]))
     return StyleProfile(name=meta["name"], glyphs=glyphs, missing_chars=meta["missing_chars"],
                         warnings=meta.get("warnings", []), style_id=meta["style_id"],
-                        created_at=meta["created_at"])
+                        created_at=meta["created_at"], habits=meta.get("habits"),
+                        habit_report=meta.get("habit_report"))
+
+
+def update_meta(style_id: str, **fields) -> dict:
+    """Change some fields of meta.json (e.g. model_status) and save it."""
+    meta = load_meta(style_id)
+    meta.update(fields)
+    (style_dir(style_id) / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False),
+                                                   encoding="utf-8")
+    return meta
+
+
+def model_path(style_id: str) -> Path:
+    """Where the trained AI glyph model of a style is stored."""
+    return style_dir(style_id) / "glyph_model.pt"
 
 
 def list_styles() -> list[dict]:
@@ -144,7 +173,9 @@ def list_styles() -> list[dict]:
             if (d / "meta.json").exists():
                 m = load_meta(d.name)
                 out.append({"style_id": m["style_id"], "name": m["name"],
-                            "created_at": m["created_at"], "glyph_count": m["glyph_count"]})
+                            "created_at": m["created_at"], "glyph_count": m["glyph_count"],
+                            "has_habits": bool(m.get("habits")),
+                            "model_status": m.get("model_status", "none")})
     return sorted(out, key=lambda s: s["created_at"], reverse=True)
 
 

@@ -19,6 +19,9 @@ class RenderOptions(BaseModel):
     ink_color: str | None = Field(None, description="Hex like '#1a237e'; null keeps pen colour")
     variation: float = Field(0.6, ge=0.0, le=1.0, description="0 = neat, 1 = messy")
     seed: int | None = None
+    use_habits: bool = Field(True, description="Apply spacing/slant/wobble learned from your pages")
+    mistakes: bool = Field(True, description="Occasionally write a crossed-out typo (rate learned from your pages)")
+    ai_letters: bool = Field(True, description="Mix in new letter variants from the trained AI model")
 
     @field_validator("ink_color")
     @classmethod
@@ -39,11 +42,13 @@ class GenerateRequest(BaseModel):
 
 
 class StyleCreated(BaseModel):
+    """Returned after uploading template scans and/or writing samples."""
     style_id: str
     name: str
     glyph_count: int
     missing_chars: list[str]
     warnings: list[str]
+    habit_report: dict | None = None
 
 
 class StyleSummary(BaseModel):
@@ -51,6 +56,8 @@ class StyleSummary(BaseModel):
     name: str
     created_at: str
     glyph_count: int
+    has_habits: bool = False
+    model_status: Literal["none", "training", "ready", "failed"] = "none"
 
 
 class GlyphInfo(BaseModel):
@@ -68,6 +75,18 @@ class StyleDetail(StyleSummary):
     missing_chars: list[str]
     warnings: list[str]
     glyphs: list[GlyphInfo]
+    habits: dict | None = None
+    habit_report: dict | None = None
+    debug_images: list[str] = []
+    model_info: dict | None = None
+    model_progress: dict | None = None
+    model_error: str | None = None
+
+
+class TrainStarted(BaseModel):
+    style_id: str
+    model_status: str
+    message: str
 
 
 class Health(BaseModel):

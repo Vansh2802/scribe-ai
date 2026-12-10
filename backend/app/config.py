@@ -84,9 +84,73 @@ X_HEIGHT_CHARS: str = "acemnorsuvwxz"
 # Upload limits (API)
 # --------------------------------------------------------------------------
 MAX_UPLOAD_BYTES: int = 15 * 1024 * 1024
-MAX_UPLOAD_FILES: int = 3
-ALLOWED_IMAGE_TYPES: set[str] = {"image/jpeg", "image/png", "image/jpg"}
-MAX_TEXT_CHARS: int = 5000
+MAX_UPLOAD_FILES: int = 3            # template scans
+MAX_SAMPLE_FILES: int = 10           # free handwriting samples
+ALLOWED_IMAGE_TYPES: set[str] = {"image/jpeg", "image/png", "image/jpg", "application/pdf"}
+MAX_TEXT_CHARS: int = 20000          # a full assignment
+MAX_PDF_PAGES: int = 20
+PDF_RENDER_DPI: int = 200            # PDF pages are rasterised at this resolution
+
+# --------------------------------------------------------------------------
+# Habit learning (free handwriting pages -> style statistics)
+# --------------------------------------------------------------------------
+# Ink detection: if the pen is coloured (blue/red...), only saturated pixels
+# count as ink, which drops black printed headers and grey shadows.
+INK_SATURATION_MIN: int = 60         # HSV saturation (0-255) of coloured ink
+COLORED_INK_MIN_FRACTION: float = 0.3  # of dark pixels must be coloured to use colour mode
+DARK_INK_BLOCK_FRAC: float = 0.03    # adaptive threshold block size (fraction of width)
+DARK_INK_C: int = 15                 # adaptive threshold offset
+MIN_WORD_AREA_FRAC: float = 0.00002  # word blobs smaller than this (of page area) = noise
+MAX_WORD_HEIGHT_FRAC: float = 0.12   # taller blobs are diagrams/boxes, ignored
+SLANT_SEARCH_DEG: int = 35           # search slant in [-35, +35] degrees
+CROSSOUT_DENSITY: float = 0.45       # word box this full of ink = scribbled out
+INK_HUE_TOLERANCE: int = 18          # coloured ink: max hue distance from the pen's hue
+PAGE_EDGE_IGNORE_FRAC: float = 0.02  # ignore this frame around each page
+INK_VALUE_MIN: int = 30             # coloured ink must be brighter than this (HSV value)
+CROSSOUT_REL_DENSITY: float = 1.2    # scribble: denser than 1.2x a normal word...
+CROSSOUT_REL_BAND: float = 1.3       # ...and middle band 1.35x taller than x-height
+STRIKE_MIN_WORD_XH: float = 2.5      # only words wider than 2.5 x-heights are checked
+STRIKE_MIN_LEN_XH: float = 1.5       # strike line: horizontal run >= 1.5 x-heights
+STRIKE_WAVE_TOLERANCE_PX: int = 5    # strike lines may wave up/down this much
+STRIKE_MIN_COVER: float = 0.65        # ...covering at least 65 % of the word width
+MIN_WORDS_FOR_STATS: int = 8         # fewer words -> fall back to defaults
+
+# Defaults (used when nothing was learned). Ratios are relative to x-height.
+DEFAULT_HABITS: dict[str, float] = {
+    "slant_deg": 0.0,           # + = leaning right
+    "word_gap_ratio": 1.0,      # word gap / x-height
+    "letter_gap_ratio": 0.12,   # letter gap / x-height
+    "size_variation": 0.06,     # std of word size / mean size
+    "baseline_wobble": 0.08,    # std of word baseline offset / x-height
+    "line_tilt_deg": 0.6,       # std of whole-line tilt
+    "crossout_rate": 0.0,       # crossed-out words per word written
+}
+
+# Mistakes: a crossed-out "typo" word written before the real word.
+MISTAKE_RATE_CAP: float = 0.03       # never more than 3 % of words
+STRIKE_LINES: int = 2                # scribble strokes over a mistake
+STRIKE_WIDTH_XH: float = 0.11        # strike stroke width as a fraction of x-height
+MAX_EXTRA_SLANT_DEG: float = 15.0    # cap on slant added on top of the template letters
+NO_GLYPH_X_HEIGHT: float = 40.0      # reference size when a style has no letters yet
+
+# --------------------------------------------------------------------------
+# AI glyph model (conditional VAE trained on the user's own letters)
+# --------------------------------------------------------------------------
+GLYPH_MODEL_SIZE: int = 64           # glyphs are resized to 64x64 for the network
+GLYPH_LATENT_DIM: int = 16
+GLYPH_EMBED_DIM: int = 32
+GLYPH_TRAIN_EPOCHS: int = 300
+GLYPH_BATCH_SIZE: int = 64
+GLYPH_LEARNING_RATE: float = 2e-3
+GLYPH_KL_WEIGHT: float = 0.002       # beta in beta-VAE (low = sharper output)
+GLYPH_AUG_ROTATE_DEG: float = 6.0    # random augmentation during training
+GLYPH_AUG_SCALE: float = 0.08
+GLYPH_AUG_SHIFT_PX: int = 3
+GLYPH_SAMPLE_TEMPERATURE: float = 0.8  # <1 = closer to your real letters
+GLYPH_AI_MIX: float = 0.5            # share of letters drawn from the model
+GLYPH_NOISE_SCALE: float = 0.6       # how far new variants wander from your real ones
+GLYPH_ALPHA_LOW: float = 0.15        # contrast stretch of model output (soft -> ink-like)
+GLYPH_ALPHA_HIGH: float = 0.65
 
 # --------------------------------------------------------------------------
 # Rendering (text -> handwritten page)

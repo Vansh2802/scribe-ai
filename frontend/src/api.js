@@ -32,12 +32,32 @@ export async function deleteStyle(id) {
   if (!res.ok) await fail(res);
 }
 
-/** Upload 1–3 scan images; returns {style_id, glyph_count, missing_chars, warnings}. */
-export function createStyle(name, files) {
+export const debugUrl = (styleId, file) => `/api/styles/${styleId}/debug/${file}`;
+
+/** POST a multipart form with files (+ optional name). */
+function upload(url, files, name) {
   const form = new FormData();
-  form.append("name", name);
+  if (name !== undefined) form.append("name", name);
   for (const f of files) form.append("files", f);
-  return fetch("/api/styles", { method: "POST", body: form }).then(json);
+  return fetch(url, { method: "POST", body: form }).then(json);
+}
+
+/** New style from 1–3 filled-in template scans (letter shapes). */
+export const createStyle = (name, files) => upload("/api/styles", files, name);
+
+/** New style from pages of normal handwriting (learns habits only). */
+export const createStyleFromSamples = (name, files) => upload("/api/styles/samples", files, name);
+
+/** Re-learn habits of an existing style from more handwriting pages. */
+export const addSamples = (id, files) => upload(`/api/styles/${id}/samples`, files);
+
+/** Add (or replace) the letter shapes of an existing style from template scans. */
+export const addTemplate = (id, files) => upload(`/api/styles/${id}/template`, files);
+
+/** Start training the AI letter model; poll getStyle() for progress. */
+export async function trainModel(id) {
+  const res = await fetch(`/api/styles/${id}/train`, { method: "POST" });
+  return json(res);
 }
 
 /** Low-res first-page preview. Returns a Blob (PNG). `signal` lets us cancel stale requests. */

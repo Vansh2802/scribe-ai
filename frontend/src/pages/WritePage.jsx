@@ -12,8 +12,11 @@ const DEFAULT_OPTIONS = {
   variation: 0.6,
   ink_color: null, // null = keep the pen colour from the scan
   seed: 1,
+  use_habits: true, // spacing/slant/wobble learned from your notes
+  mistakes: true, // occasional crossed-out typo, at your own rate
+  ai_letters: true, // mix in new letter variants from the trained model
 };
-const MAX_CHARS = 5000;
+const MAX_CHARS = 20000; // a full assignment
 const PREVIEW_DELAY_MS = 500; // wait for the user to stop typing
 
 const SAMPLE =
@@ -98,6 +101,7 @@ export default function WritePage({ styles, selectedId, onSelect, goToStyles }) 
               ))}
             </select>
           </label>
+          <StyleStatus style={styles.find((s) => s.style_id === selectedId)} />
           <label>
             Text
             <textarea
@@ -124,7 +128,7 @@ export default function WritePage({ styles, selectedId, onSelect, goToStyles }) 
               {downloading === "png" ? "Rendering…" : "Download PNG"}
             </button>
           </div>
-          <p className="muted small">Multi-page PNG downloads come as a ZIP.</p>
+          <p className="muted small">Multi-page PNG downloads come as a ZIP. Long assignments take a few seconds per page.</p>
         </section>
       </div>
 
@@ -142,6 +146,17 @@ export default function WritePage({ styles, selectedId, onSelect, goToStyles }) 
   );
 }
 
+/** One line saying which parts of "you" this style has. */
+function StyleStatus({ style }) {
+  if (!style) return null;
+  const parts = [
+    style.glyph_count > 0 ? "your letters" : "stand-in font (add template)",
+    style.has_habits ? "your habits" : "default spacing (add notes)",
+    style.model_status === "ready" ? "AI variants" : null,
+  ].filter(Boolean);
+  return <p className="muted small status-line">Using: {parts.join(" · ")}</p>;
+}
+
 function Slider({ label, value, min, max, step, onChange, format = (v) => v }) {
   return (
     <label className="slider">
@@ -149,6 +164,15 @@ function Slider({ label, value, min, max, step, onChange, format = (v) => v }) {
         {label} <b>{format(value)}</b>
       </span>
       <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </label>
+  );
+}
+
+function Toggle({ label, checked, onChange }) {
+  return (
+    <label className="check">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      {label}
     </label>
   );
 }
@@ -183,6 +207,12 @@ function OptionsPanel({ opts, set, reset }) {
           Keep my pen colour
         </label>
         {!keepInk && <input type="color" value={opts.ink_color} onChange={(e) => set("ink_color", e.target.value)} />}
+      </div>
+
+      <div className="toggles">
+        <Toggle label="Use my habits (spacing, slant, wobble)" checked={opts.use_habits} onChange={(v) => set("use_habits", v)} />
+        <Toggle label="Add my kind of mistakes (crossed-out words)" checked={opts.mistakes} onChange={(v) => set("mistakes", v)} />
+        <Toggle label="AI letter variants" checked={opts.ai_letters} onChange={(v) => set("ai_letters", v)} />
       </div>
 
       <div className="seed">

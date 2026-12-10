@@ -20,6 +20,7 @@ from PIL import Image
 
 from app import config
 from app.core.charset import CHARSET, BoxSpec, get_layout, mm_to_px, num_pages
+from app.core.images import load_pages
 from app.core.style_store import Glyph, StyleProfile
 
 log = logging.getLogger(__name__)
@@ -219,9 +220,15 @@ def process_scan(images: list[Path | bytes], name: str = "My handwriting",
     warnings: list[str] = []
     seen_pages: set[int] = set()
 
+    # Expand PDFs into their pages so every item below is one page image.
+    page_imgs: list[tuple[str, np.ndarray]] = []
     for i, src in enumerate(images):
-        label = Path(src).name if isinstance(src, (str, Path)) else f"image {i + 1}"
-        img = load_image(src)
+        label = Path(src).name if isinstance(src, (str, Path)) else f"upload {i + 1}"
+        pages = load_pages(src, dpi=DPI)
+        for j, img in enumerate(pages):
+            page_imgs.append((f"{label} p{j + 1}" if len(pages) > 1 else label, img))
+
+    for i, (label, img) in enumerate(page_imgs):
         try:
             page_img = deskew(img)
         except MarkerNotFoundError as e:

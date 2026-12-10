@@ -8,3 +8,7 @@ pydantic>=2.6
 python-multipart>=0.0.9
 httpx>=0.27
 pytest>=8.0
+pymupdf>=1.24
+# AI letter model (optional). On a laptop without a GPU install the small CPU build:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.2

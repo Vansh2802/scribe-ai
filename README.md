@@ -4,7 +4,20 @@ Generate typed text in **your own handwriting**. Print a template sheet, write e
 character three times, scan or photograph it, and the backend turns your letters into
 a style. You can then render any text onto ruled notebook paper.
 
-Status: Weeks 1–3 are done (core engine, FastAPI backend, React frontend).
+Status: Weeks 1–3 are done, plus the hybrid style: habits learned from your
+own notes, letter shapes from the template, and an AI letter model.
+
+## Make it write like you (3 steps)
+1. **My handwriting → From my notes:** upload PDFs or photos of pages you've
+   already written. The app learns your slant, spacing, size changes, wobble and
+   how often you cross words out. Open **Details** to see what it detected.
+2. **+ Template:** download the template, fill it in, and upload it to the
+   *same* style. This gives your real letter shapes.
+3. **Train AI** (takes a few minutes on a laptop): a small neural network learns
+   your letters and draws new variants of them, so long assignments don't repeat.
+
+Then on **Write**, paste your assignment (up to 20,000 characters) and download
+a PDF. Toggles let you switch habits, mistakes and AI variants on or off.
 
 ## Quick start (one command)
 

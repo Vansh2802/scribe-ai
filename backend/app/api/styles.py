@@ -1,61 +1,208 @@
-"""Style endpoints: upload scans, list, inspect, delete."""
-import logging
+"""Style endpoints.
 
+A style can be built in any order:
+  * POST /styles                  template scans  -> new style with letter shapes
+  * POST /styles/samples          free pages      -> new style with learned habits
+  * POST /styles/{id}/template    add/replace letter shapes of an existing style
+  * POST /styles/{id}/samples     (re)learn habits for an existing style
+  * POST /styles/{id}/train       train the AI letter model (runs in background)
+"""
+import logging
+import threading
+
+import cv2
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
 from app import config
-from app.core import style_store
+from app.core import glyph_model, style_store
+from app.core.images import load_pages
+from app.core.learn import learn_habits
 from app.core.segment import MarkerNotFoundError, process_scan
-from app.models.schemas import StyleCreated, StyleDetail, StyleSummary
+from app.models.schemas import StyleCreated, StyleDetail, StyleSummary, TrainStarted
 
 router = APIRouter()
 log = logging.getLogger(__name__)
 
+_training: set[str] = set()  # style ids being trained right now (this process)
+_training_lock = threading.Lock()
 
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
 def _meta_or_404(style_id: str) -> dict:
     try:
-        return style_store.load_meta(style_id)
+        meta = style_store.load_meta(style_id)
     except (FileNotFoundError, ValueError):
         raise HTTPException(404, f"Style '{style_id}' not found")
+    # A "training" status left behind by a server restart is not really running.
+    if meta.get("model_status") == "training" and style_id not in _training:
+        meta = style_store.update_meta(style_id, model_status="failed",
+                                       model_error="Training was interrupted (server restarted). Train again.")
+    return meta
 
 
-async def _read_upload(f: UploadFile) -> bytes:
-    """Validate type + size of one uploaded image and return its bytes."""
-    if f.content_type not in config.ALLOWED_IMAGE_TYPES:
-        raise HTTPException(400, f"{f.filename}: only JPG or PNG images are accepted "
-                                 f"(got {f.content_type}).")
-    data = await f.read(config.MAX_UPLOAD_BYTES + 1)
-    if len(data) > config.MAX_UPLOAD_BYTES:
-        raise HTTPException(400, f"{f.filename}: file larger than "
-                                 f"{config.MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
-    if not data:
-        raise HTTPException(400, f"{f.filename}: file is empty.")
-    return data
+async def _read_uploads(files: list[UploadFile], max_files: int) -> list[bytes]:
+    """Validate count, type and size of uploads and return their bytes."""
+    if not 1 <= len(files) <= max_files:
+        raise HTTPException(400, f"Upload between 1 and {max_files} files.")
+    out = []
+    for f in files:
+        if f.content_type not in config.ALLOWED_IMAGE_TYPES:
+            raise HTTPException(400, f"{f.filename}: only JPG, PNG or PDF files are accepted "
+                                     f"(got {f.content_type}).")
+        data = await f.read(config.MAX_UPLOAD_BYTES + 1)
+        if len(data) > config.MAX_UPLOAD_BYTES:
+            raise HTTPException(400, f"{f.filename}: file larger than "
+                                     f"{config.MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
+        if not data:
+            raise HTTPException(400, f"{f.filename}: file is empty.")
+        out.append(data)
+    return out
 
 
-@router.post("/styles", response_model=StyleCreated, status_code=201)
-async def create_style(files: list[UploadFile] = File(..., description="1-3 scanned pages"),
-                       name: str = Form(..., min_length=1, max_length=100)) -> StyleCreated:
-    """Upload scanned template pages; segments them and saves a new style."""
-    if not 1 <= len(files) <= config.MAX_UPLOAD_FILES:
-        raise HTTPException(400, f"Upload between 1 and {config.MAX_UPLOAD_FILES} images.")
-    images = [await _read_upload(f) for f in files]
+def _segment(images: list[bytes], name: str) -> style_store.StyleProfile:
+    """Run template segmentation, turning its errors into HTTP 400s."""
     try:
-        profile = await run_in_threadpool(process_scan, images, name)
-    except MarkerNotFoundError as e:
-        raise HTTPException(400, str(e))
-    except ValueError as e:  # e.g. undecodable image
+        profile = process_scan(images, name)
+    except (MarkerNotFoundError, ValueError) as e:
         raise HTTPException(400, str(e))
     if not profile.glyphs:
-        raise HTTPException(400, "No handwriting found in the boxes. Did you upload a filled-in sheet?")
+        raise HTTPException(400, "No handwriting found in the boxes. Did you upload a filled-in template?")
+    return profile
+
+
+def _learn(images: list[bytes], style_id: str) -> dict:
+    """Learn habits from free pages; saves debug overlays into the style folder."""
+    try:
+        pages = [p for data in images for p in load_pages(data)]
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    report, debug = learn_habits(pages)
+    folder = style_store.style_dir(style_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("samples_debug_*.jpg"):
+        old.unlink()
+    for i, img in enumerate(debug, 1):
+        small = cv2.resize(img, None, fx=0.6, fy=0.6, interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(folder / f"samples_debug_{i}.jpg"), small, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return report.to_dict()
+
+
+def _created(profile: style_store.StyleProfile) -> StyleCreated:
+    return StyleCreated(style_id=profile.style_id, name=profile.name, glyph_count=len(profile.glyphs),
+                        missing_chars=profile.missing_chars, warnings=profile.warnings,
+                        habit_report=profile.habit_report)
+
+
+# ---------------------------------------------------------------------------
+# create / update
+# ---------------------------------------------------------------------------
+@router.post("/styles", response_model=StyleCreated, status_code=201)
+async def create_style(files: list[UploadFile] = File(..., description="1-3 template scans (JPG/PNG/PDF)"),
+                       name: str = Form(..., min_length=1, max_length=100)) -> StyleCreated:
+    """Upload filled-in template pages; segments them and saves a new style."""
+    images = await _read_uploads(files, config.MAX_UPLOAD_FILES)
+    profile = await run_in_threadpool(_segment, images, name)
     profile = await run_in_threadpool(style_store.save_style, profile)
     log.info("Created style %s with %d glyphs", profile.style_id, len(profile.glyphs))
-    return StyleCreated(style_id=profile.style_id, name=profile.name, glyph_count=len(profile.glyphs),
-                        missing_chars=profile.missing_chars, warnings=profile.warnings)
+    return _created(profile)
 
 
+@router.post("/styles/samples", response_model=StyleCreated, status_code=201)
+async def create_style_from_samples(
+        files: list[UploadFile] = File(..., description="pages of your normal handwriting (JPG/PNG/PDF)"),
+        name: str = Form(..., min_length=1, max_length=100)) -> StyleCreated:
+    """New style from free handwriting pages: learns habits only (no letter shapes yet)."""
+    images = await _read_uploads(files, config.MAX_SAMPLE_FILES)
+    profile = style_store.StyleProfile(name=name, glyphs=[], missing_chars=[], style_id=style_store.new_style_id())
+    profile.habit_report = await run_in_threadpool(_learn, images, profile.style_id)
+    profile.habits = profile.habit_report["habits"]
+    profile.warnings = profile.habit_report["notes"]
+    profile = await run_in_threadpool(style_store.save_style, profile)
+    return _created(profile)
+
+
+@router.post("/styles/{style_id}/samples", response_model=StyleCreated)
+async def add_samples(style_id: str,
+                      files: list[UploadFile] = File(..., description="pages of your normal handwriting")) -> StyleCreated:
+    """(Re)learn habits for an existing style from free handwriting pages."""
+    _meta_or_404(style_id)
+    images = await _read_uploads(files, config.MAX_SAMPLE_FILES)
+    report = await run_in_threadpool(_learn, images, style_id)
+    profile = await run_in_threadpool(style_store.load_style, style_id)
+    profile.habits, profile.habit_report = report["habits"], report
+    profile = await run_in_threadpool(style_store.save_style, profile)
+    return _created(profile)
+
+
+@router.post("/styles/{style_id}/template", response_model=StyleCreated)
+async def add_template(style_id: str,
+                       files: list[UploadFile] = File(..., description="1-3 template scans")) -> StyleCreated:
+    """Add (or replace) the letter shapes of an existing style; learned habits are kept."""
+    meta = _meta_or_404(style_id)
+    images = await _read_uploads(files, config.MAX_UPLOAD_FILES)
+    new = await run_in_threadpool(_segment, images, meta["name"])
+    profile = await run_in_threadpool(style_store.load_style, style_id)
+    profile.glyphs, profile.missing_chars, profile.warnings = new.glyphs, new.missing_chars, new.warnings
+    profile = await run_in_threadpool(style_store.save_style, profile)
+    # New letters make an old AI model out of date.
+    style_store.model_path(style_id).unlink(missing_ok=True)
+    style_store.update_meta(style_id, model_status="none", model_info=None, model_progress=None)
+    return _created(profile)
+
+
+# ---------------------------------------------------------------------------
+# AI model training (background thread)
+# ---------------------------------------------------------------------------
+def _train_job(style_id: str) -> None:
+    """Runs in a background thread: train, save, update meta.json."""
+    try:
+        style = style_store.load_style(style_id)
+
+        def progress(epoch: int, total: int, loss: float) -> None:
+            style_store.update_meta(style_id, model_progress={"epoch": epoch, "total": total,
+                                                              "loss": round(loss, 1)})
+
+        tmp = style_store.model_path(style_id).with_suffix(".tmp")
+        info = glyph_model.train(style, tmp, progress=progress)
+        tmp.replace(style_store.model_path(style_id))
+        style_store.update_meta(style_id, model_status="ready", model_info=info, model_error=None)
+    except Exception as e:  # noqa: BLE001 - report any failure to the UI
+        log.exception("Training failed for %s", style_id)
+        try:
+            style_store.update_meta(style_id, model_status="failed", model_error=str(e))
+        except FileNotFoundError:
+            pass  # style was deleted while training
+    finally:
+        with _training_lock:
+            _training.discard(style_id)
+
+
+@router.post("/styles/{style_id}/train", response_model=TrainStarted, status_code=202)
+def train_model(style_id: str) -> TrainStarted:
+    """Start training the AI letter model. Poll GET /styles/{id} for progress."""
+    meta = _meta_or_404(style_id)
+    if not glyph_model.torch_available():
+        raise HTTPException(400, "PyTorch is not installed on the server, so the AI model is unavailable.")
+    if meta["glyph_count"] == 0:
+        raise HTTPException(400, "Upload the filled-in template first: the AI model learns from your letters.")
+    with _training_lock:
+        if style_id in _training:
+            raise HTTPException(409, "This style is already being trained.")
+        _training.add(style_id)
+    style_store.update_meta(style_id, model_status="training", model_error=None,
+                            model_progress={"epoch": 0, "total": config.GLYPH_TRAIN_EPOCHS, "loss": None})
+    threading.Thread(target=_train_job, args=(style_id,), daemon=True).start()
+    return TrainStarted(style_id=style_id, model_status="training",
+                        message="Training started. It takes a few minutes on a laptop CPU.")
+
+
+# ---------------------------------------------------------------------------
+# read / delete
+# ---------------------------------------------------------------------------
 @router.get("/styles", response_model=list[StyleSummary])
 def list_styles() -> list[StyleSummary]:
     """All saved styles, newest first."""
@@ -64,8 +211,10 @@ def list_styles() -> list[StyleSummary]:
 
 @router.get("/styles/{style_id}", response_model=StyleDetail)
 def get_style(style_id: str) -> StyleDetail:
-    """Metadata of one style including its glyph list."""
-    return StyleDetail(**_meta_or_404(style_id))
+    """Metadata of one style: glyphs, learned habits, AI model status."""
+    meta = _meta_or_404(style_id)
+    debug = sorted(p.name for p in style_store.style_dir(style_id).glob("samples_debug_*.jpg"))
+    return StyleDetail(**{**meta, "has_habits": bool(meta.get("habits")), "debug_images": debug})
 
 
 @router.get("/styles/{style_id}/glyphs/{file}", response_class=FileResponse)
@@ -77,8 +226,20 @@ def get_glyph(style_id: str, file: str) -> FileResponse:
     return FileResponse(style_store.style_dir(style_id) / "glyphs" / file, media_type="image/png")
 
 
+@router.get("/styles/{style_id}/debug/{file}", response_class=FileResponse)
+def get_debug_image(style_id: str, file: str) -> FileResponse:
+    """Serve a 'what was detected' overlay from habit learning."""
+    _meta_or_404(style_id)
+    names = {p.name for p in style_store.style_dir(style_id).glob("samples_debug_*.jpg")}
+    if file not in names:
+        raise HTTPException(404, f"Debug image '{file}' not found")
+    return FileResponse(style_store.style_dir(style_id) / file, media_type="image/jpeg")
+
+
 @router.delete("/styles/{style_id}", status_code=204)
 def delete_style(style_id: str) -> None:
-    """Delete a style and all its glyphs."""
+    """Delete a style and everything in it."""
     _meta_or_404(style_id)
+    if style_id in _training:
+        raise HTTPException(409, "This style is being trained; try again when training finishes.")
     style_store.delete_style(style_id)
