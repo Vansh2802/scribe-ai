@@ -1,0 +1,156 @@
+"""
+Style profiles: in-memory data classes + saving/loading on disk.
+
+Disk layout:
+    storage/styles/<style_id>/meta.json
+    storage/styles/<style_id>/glyphs/<safe_name>_<variant>.png
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from PIL import Image
+
+from app import config
+from app.core.charset import safe_name
+
+
+@dataclass
+class Glyph:
+    """One handwritten character image.
+
+    baseline_offset: pixels from the TOP of the image down to the baseline.
+    A descender (g, p, y) extends below it, i.e. height > baseline_offset.
+    """
+    char: str
+    variant: int
+    image: Image.Image          # RGBA, transparent background
+    baseline_offset: int
+
+    @property
+    def filename(self) -> str:
+        return f"{safe_name(self.char)}_{self.variant}.png"
+
+
+@dataclass
+class StyleProfile:
+    """A complete handwriting style: glyphs + summary statistics."""
+    name: str
+    glyphs: list[Glyph]
+    missing_chars: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    style_id: str = ""
+    created_at: str = ""
+
+    def by_char(self) -> dict[str, list[Glyph]]:
+        """Group glyphs by character -> list of variants."""
+        out: dict[str, list[Glyph]] = {}
+        for g in self.glyphs:
+            out.setdefault(g.char, []).append(g)
+        return out
+
+    @property
+    def avg_x_height(self) -> float:
+        """Average height above the baseline of x-height letters (a, c, e ...).
+
+        Falls back to all lowercase letters, then all glyphs.
+        """
+        for pool in (config.X_HEIGHT_CHARS, "abcdefghijklmnopqrstuvwxyz", None):
+            hs = [g.baseline_offset for g in self.glyphs if pool is None or g.char in pool]
+            hs = [h for h in hs if h > 0]
+            if hs:
+                return sum(hs) / len(hs)
+        return 1.0
+
+    @property
+    def avg_glyph_height(self) -> float:
+        hs = [g.image.height for g in self.glyphs]
+        return sum(hs) / len(hs) if hs else 0.0
+
+
+def new_style_id() -> str:
+    """Short random id, e.g. '3f9a1c2b'."""
+    return uuid.uuid4().hex[:8]
+
+
+def style_dir(style_id: str) -> Path:
+    """Folder of a style. Rejects ids that could escape the styles folder."""
+    if not style_id.isalnum():
+        raise ValueError(f"Invalid style id: {style_id!r}")
+    return config.STYLES_DIR / style_id
+
+
+def save_style(profile: StyleProfile) -> StyleProfile:
+    """Write glyph PNGs + meta.json. Assigns style_id/created_at if missing."""
+    profile.style_id = profile.style_id or new_style_id()
+    profile.created_at = profile.created_at or datetime.now(timezone.utc).isoformat()
+    folder = style_dir(profile.style_id)
+    (folder / "glyphs").mkdir(parents=True, exist_ok=True)
+
+    glyph_meta = []
+    for g in profile.glyphs:
+        g.image.save(folder / "glyphs" / g.filename)
+        glyph_meta.append({
+            "char": g.char, "variant": g.variant, "file": g.filename,
+            "width": g.image.width, "height": g.image.height,
+            "baseline_offset": g.baseline_offset,
+        })
+    meta = {
+        "style_id": profile.style_id,
+        "name": profile.name,
+        "created_at": profile.created_at,
+        "glyph_count": len(profile.glyphs),
+        "avg_x_height": round(profile.avg_x_height, 2),
+        "avg_glyph_height": round(profile.avg_glyph_height, 2),
+        "missing_chars": profile.missing_chars,
+        "warnings": profile.warnings,
+        "glyphs": glyph_meta,
+    }
+    (folder / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    return profile
+
+
+def load_meta(style_id: str) -> dict:
+    """Read meta.json of a style. Raises FileNotFoundError if unknown."""
+    path = style_dir(style_id) / "meta.json"
+    if not path.exists():
+        raise FileNotFoundError(f"Style {style_id} not found")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_style(style_id: str) -> StyleProfile:
+    """Load a full style profile (with glyph images) from disk."""
+    meta = load_meta(style_id)
+    folder = style_dir(style_id) / "glyphs"
+    glyphs = []
+    for gm in meta["glyphs"]:
+        with Image.open(folder / gm["file"]) as im:
+            glyphs.append(Glyph(gm["char"], gm["variant"], im.convert("RGBA"), gm["baseline_offset"]))
+    return StyleProfile(name=meta["name"], glyphs=glyphs, missing_chars=meta["missing_chars"],
+                        warnings=meta.get("warnings", []), style_id=meta["style_id"],
+                        created_at=meta["created_at"])
+
+
+def list_styles() -> list[dict]:
+    """Summary of every saved style, newest first."""
+    out = []
+    if config.STYLES_DIR.exists():
+        for d in config.STYLES_DIR.iterdir():
+            if (d / "meta.json").exists():
+                m = load_meta(d.name)
+                out.append({"style_id": m["style_id"], "name": m["name"],
+                            "created_at": m["created_at"], "glyph_count": m["glyph_count"]})
+    return sorted(out, key=lambda s: s["created_at"], reverse=True)
+
+
+def delete_style(style_id: str) -> None:
+    """Delete a style folder. Raises FileNotFoundError if unknown."""
+    folder = style_dir(style_id)
+    if not folder.exists():
+        raise FileNotFoundError(f"Style {style_id} not found")
+    shutil.rmtree(folder)
