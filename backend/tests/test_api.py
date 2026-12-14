@@ -11,6 +11,15 @@ from app.main import app
 client = TestClient(app)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def logged_in():
+    """Every test here runs as one logged-in user (the cookie stays on `client`)."""
+    r = client.post("/api/auth/register", json={"email": "api@test.dev", "password": "password123"})
+    assert r.status_code == 201, r.text
+    yield
+    client.post("/api/auth/logout")
+
+
 @pytest.fixture(scope="module")
 def api_style_id(fake_scans) -> str:
     files = [("files", (p.name, p.read_bytes(), "image/png")) for p in fake_scans]

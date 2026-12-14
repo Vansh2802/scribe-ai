@@ -5,7 +5,9 @@ character three times, scan or photograph it, and the backend turns your letters
 a style. You can then render any text onto ruled notebook paper.
 
 Status: Weeks 1–3 are done, plus the hybrid style: habits learned from your
-own notes, letter shapes from the template, and an AI letter model.
+own notes, letter shapes from the template, and an AI letter model. Users log
+in with email and password, and each person only sees their own styles
+(stored in MongoDB).
 
 ## Make it write like you (3 steps)
 1. **My handwriting → From my notes:** upload PDFs or photos of pages you've
@@ -51,6 +53,9 @@ The frontend has two tabs:
 
 ## Setup (Windows, PowerShell)
 
+Install [MongoDB Community Server](https://www.mongodb.com/try/download/community)
+and leave its Windows service running (it listens on `localhost:27017`).
+
 ```powershell
 cd "D:\Ai Handwriter\backend"
 py -3.11 -m venv .venv
@@ -59,6 +64,23 @@ pip install -r requirements.txt
 ```
 
 All commands below run from `backend\` with the venv activated.
+
+Optional environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `WRITELIKE_SECRET` | a dev-only value | signs login tokens. Set a long random value before going online. |
+| `WRITELIKE_MONGO_URL` | `mongodb://localhost:27017` | where MongoDB is |
+| `WRITELIKE_DB` | `writelike` | database name |
+| `WRITELIKE_COOKIE_SECURE` | off | set to `1` when the site is served over HTTPS |
+
+### Styles from before accounts
+Styles that were created before accounts existed, or with
+`scripts\process_scan.py`, have no owner yet. Create your account in the app,
+then run:
+```powershell
+python scripts\claim_styles.py --email you@example.com
+```
 
 ## Command-line pipeline
 
@@ -83,8 +105,12 @@ Interactive docs are at http://127.0.0.1:8000/docs.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | /api/health | liveness check |
-| GET | /api/template | download the template PDF |
+| GET | /api/health | liveness check (public) |
+| GET | /api/template | download the template PDF (public) |
+| POST | /api/auth/register | `{email, password}` creates an account and logs in |
+| POST | /api/auth/login | `{email, password}` sets the login cookie and returns a token |
+| POST | /api/auth/logout | clears the login cookie |
+| GET | /api/auth/me | the logged-in user |
 | POST | /api/styles | multipart `files` (1–3 JPG/PNG, max 15 MB each) and `name` |
 | GET | /api/styles | list styles |
 | GET | /api/styles/{id} | style metadata and glyph list |
@@ -93,10 +119,15 @@ Interactive docs are at http://127.0.0.1:8000/docs.
 | POST | /api/generate | `{style_id, text, options, format}` returns a PNG, a ZIP (multi-page) or a PDF |
 | POST | /api/generate/preview | low-res PNG of the first page only |
 
+Every endpoint except health, template and auth needs a login: either the
+cookie, or the header `Authorization: Bearer <access_token>` (use the
+**Authorize** button in `/docs`). Another user's style returns 404.
+
 ## Tests
 
 ```powershell
 python -m pytest -q
 ```
 
-Tests use a temporary storage folder and synthetic scans, so no real files are touched.
+Tests use a temporary storage folder, synthetic scans and an in-memory fake
+MongoDB (mongomock), so no real files or databases are touched.

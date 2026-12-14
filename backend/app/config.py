@@ -8,6 +8,7 @@ Units:
     *_MM   -> millimetres (page geometry, shared by template + segmentation)
     *_PX   -> pixels at the DPI mentioned next to it
 """
+import os
 from pathlib import Path
 
 # --------------------------------------------------------------------------
@@ -19,6 +20,22 @@ STYLES_DIR: Path = STORAGE_DIR / "styles"
 OUTPUTS_DIR: Path = STORAGE_DIR / "outputs"
 FAKE_SCANS_DIR: Path = STORAGE_DIR / "fake_scans"
 TEMPLATE_PDF_PATH: Path = STORAGE_DIR / "template.pdf"
+
+# --------------------------------------------------------------------------
+# Database and accounts
+# --------------------------------------------------------------------------
+# Secrets come from environment variables so they never get committed.
+MONGO_URL: str = os.environ.get("WRITELIKE_MONGO_URL", "mongodb://localhost:27017")
+MONGO_DB_NAME: str = os.environ.get("WRITELIKE_DB", "writelike")
+MONGO_TIMEOUT_MS: int = 3000          # fail fast if MongoDB isn't running
+DEV_SECRET: str = "dev-only-secret-change-me-before-deploying"  # >= 32 bytes for HS256
+JWT_SECRET: str = os.environ.get("WRITELIKE_SECRET", DEV_SECRET)
+JWT_ALGORITHM: str = "HS256"
+TOKEN_DAYS: int = 7                   # how long a login lasts
+AUTH_COOKIE: str = "writelike_token"  # httpOnly cookie that carries the login token
+COOKIE_SECURE: bool = os.environ.get("WRITELIKE_COOKIE_SECURE") == "1"  # set to 1 when served over HTTPS
+PASSWORD_MIN_LEN: int = 8
+PASSWORD_MAX_BYTES: int = 72          # bcrypt only looks at the first 72 bytes
 
 # --------------------------------------------------------------------------
 # Page geometry (A4 portrait)

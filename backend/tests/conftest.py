@@ -1,11 +1,13 @@
 """Shared pytest fixtures.
 
 * Storage is redirected to a temp folder so tests never touch real styles.
+* MongoDB is replaced by mongomock (in memory), so no database server is needed.
 * Fake scans are generated once per test session (they take a few seconds).
 """
 import sys
 from pathlib import Path
 
+import mongomock
 import pytest
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -13,6 +15,11 @@ sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "scripts"))
 
 from app import config  # noqa: E402
+from app.core import db  # noqa: E402
+
+# Done at import time (not in a fixture) so test modules that log in while
+# being imported already talk to the fake database.
+db.use_database(mongomock.MongoClient()["writelike_test"])
 
 
 @pytest.fixture(scope="session", autouse=True)

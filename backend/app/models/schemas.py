@@ -91,3 +91,45 @@ class TrainStarted(BaseModel):
 
 class Health(BaseModel):
     status: str = "ok"
+
+
+class Credentials(BaseModel):
+    """Email + password, used to register and to log in."""
+    email: str = Field(..., max_length=254)
+    password: str = Field(..., min_length=1)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        v = v.strip().lower()
+        user, _, domain = v.partition("@")
+        if not user or "." not in domain or " " in v:
+            raise ValueError("enter a valid email address")
+        return v
+
+
+class Registration(Credentials):
+    """Like Credentials, but the password must follow the rules for new accounts."""
+
+    @field_validator("password")
+    @classmethod
+    def _strong_enough(cls, v: str) -> str:
+        if len(v) < config.PASSWORD_MIN_LEN:
+            raise ValueError(f"password must be at least {config.PASSWORD_MIN_LEN} characters")
+        if len(v.encode("utf-8")) > config.PASSWORD_MAX_BYTES:
+            raise ValueError(f"password must be at most {config.PASSWORD_MAX_BYTES} bytes")
+        return v
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    created_at: str
+
+
+class AuthResult(BaseModel):
+    """Returned by register/login. The token is also set as an httpOnly cookie;
+    it is returned here too so tools like /docs or curl can send it as a Bearer header."""
+    user: UserOut
+    access_token: str
+    token_type: str = "bearer"

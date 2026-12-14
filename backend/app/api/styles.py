@@ -6,17 +6,21 @@ A style can be built in any order:
   * POST /styles/{id}/template    add/replace letter shapes of an existing style
   * POST /styles/{id}/samples     (re)learn habits for an existing style
   * POST /styles/{id}/train       train the AI letter model (runs in background)
+
+Every endpoint needs a logged-in user, and a user only ever sees their own
+styles: someone else's style id answers 404, exactly like a missing one.
 """
 import logging
 import threading
 
 import cv2
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
 from app import config
-from app.core import glyph_model, style_store
+from app.api.auth import current_user
+from app.core import db, glyph_model, style_store
 from app.core.images import load_pages
 from app.core.learn import learn_habits
 from app.core.segment import MarkerNotFoundError, process_scan
@@ -32,7 +36,10 @@ _training_lock = threading.Lock()
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
-def _meta_or_404(style_id: str) -> dict:
+def _meta_or_404(style_id: str, user: dict) -> dict:
+    """meta.json of a style the user owns; 404 if missing or someone else's."""
+    if not db.owns_style(str(user["_id"]), style_id):
+        raise HTTPException(404, f"Style '{style_id}' not found")
     try:
         meta = style_store.load_meta(style_id)
     except (FileNotFoundError, ValueError):
@@ -92,6 +99,7 @@ def _learn(images: list[bytes], style_id: str) -> dict:
 
 
 def _created(profile: style_store.StyleProfile) -> StyleCreated:
+    """Response body for a style that was just created or updated."""
     return StyleCreated(style_id=profile.style_id, name=profile.name, glyph_count=len(profile.glyphs),
                         missing_chars=profile.missing_chars, warnings=profile.warnings,
                         habit_report=profile.habit_report)
@@ -102,11 +110,13 @@ def _created(profile: style_store.StyleProfile) -> StyleCreated:
 # ---------------------------------------------------------------------------
 @router.post("/styles", response_model=StyleCreated, status_code=201)
 async def create_style(files: list[UploadFile] = File(..., description="1-3 template scans (JPG/PNG/PDF)"),
-                       name: str = Form(..., min_length=1, max_length=100)) -> StyleCreated:
+                       name: str = Form(..., min_length=1, max_length=100),
+                       user: dict = Depends(current_user)) -> StyleCreated:
     """Upload filled-in template pages; segments them and saves a new style."""
     images = await _read_uploads(files, config.MAX_UPLOAD_FILES)
     profile = await run_in_threadpool(_segment, images, name)
     profile = await run_in_threadpool(style_store.save_style, profile)
+    await run_in_threadpool(db.add_style, profile.style_id, str(user["_id"]), profile.name)
     log.info("Created style %s with %d glyphs", profile.style_id, len(profile.glyphs))
     return _created(profile)
 
@@ -114,7 +124,8 @@ async def create_style(files: list[UploadFile] = File(..., description="1-3 temp
 @router.post("/styles/samples", response_model=StyleCreated, status_code=201)
 async def create_style_from_samples(
         files: list[UploadFile] = File(..., description="pages of your normal handwriting (JPG/PNG/PDF)"),
-        name: str = Form(..., min_length=1, max_length=100)) -> StyleCreated:
+        name: str = Form(..., min_length=1, max_length=100),
+        user: dict = Depends(current_user)) -> StyleCreated:
     """New style from free handwriting pages: learns habits only (no letter shapes yet)."""
     images = await _read_uploads(files, config.MAX_SAMPLE_FILES)
     profile = style_store.StyleProfile(name=name, glyphs=[], missing_chars=[], style_id=style_store.new_style_id())
@@ -122,14 +133,16 @@ async def create_style_from_samples(
     profile.habits = profile.habit_report["habits"]
     profile.warnings = profile.habit_report["notes"]
     profile = await run_in_threadpool(style_store.save_style, profile)
+    await run_in_threadpool(db.add_style, profile.style_id, str(user["_id"]), profile.name)
     return _created(profile)
 
 
 @router.post("/styles/{style_id}/samples", response_model=StyleCreated)
 async def add_samples(style_id: str,
-                      files: list[UploadFile] = File(..., description="pages of your normal handwriting")) -> StyleCreated:
+                      files: list[UploadFile] = File(..., description="pages of your normal handwriting"),
+                      user: dict = Depends(current_user)) -> StyleCreated:
     """(Re)learn habits for an existing style from free handwriting pages."""
-    _meta_or_404(style_id)
+    await run_in_threadpool(_meta_or_404, style_id, user)
     images = await _read_uploads(files, config.MAX_SAMPLE_FILES)
     report = await run_in_threadpool(_learn, images, style_id)
     profile = await run_in_threadpool(style_store.load_style, style_id)
@@ -140,9 +153,10 @@ async def add_samples(style_id: str,
 
 @router.post("/styles/{style_id}/template", response_model=StyleCreated)
 async def add_template(style_id: str,
-                       files: list[UploadFile] = File(..., description="1-3 template scans")) -> StyleCreated:
+                       files: list[UploadFile] = File(..., description="1-3 template scans"),
+                       user: dict = Depends(current_user)) -> StyleCreated:
     """Add (or replace) the letter shapes of an existing style; learned habits are kept."""
-    meta = _meta_or_404(style_id)
+    meta = await run_in_threadpool(_meta_or_404, style_id, user)
     images = await _read_uploads(files, config.MAX_UPLOAD_FILES)
     new = await run_in_threadpool(_segment, images, meta["name"])
     profile = await run_in_threadpool(style_store.load_style, style_id)
@@ -182,9 +196,9 @@ def _train_job(style_id: str) -> None:
 
 
 @router.post("/styles/{style_id}/train", response_model=TrainStarted, status_code=202)
-def train_model(style_id: str) -> TrainStarted:
+def train_model(style_id: str, user: dict = Depends(current_user)) -> TrainStarted:
     """Start training the AI letter model. Poll GET /styles/{id} for progress."""
-    meta = _meta_or_404(style_id)
+    meta = _meta_or_404(style_id, user)
     if not glyph_model.torch_available():
         raise HTTPException(400, "PyTorch is not installed on the server, so the AI model is unavailable.")
     if meta["glyph_count"] == 0:
@@ -204,32 +218,33 @@ def train_model(style_id: str) -> TrainStarted:
 # read / delete
 # ---------------------------------------------------------------------------
 @router.get("/styles", response_model=list[StyleSummary])
-def list_styles() -> list[StyleSummary]:
-    """All saved styles, newest first."""
-    return [StyleSummary(**s) for s in style_store.list_styles()]
+def list_styles(user: dict = Depends(current_user)) -> list[StyleSummary]:
+    """The logged-in user's styles, newest first."""
+    mine = set(db.style_ids_of(str(user["_id"])))
+    return [StyleSummary(**s) for s in style_store.list_styles(only=mine)]
 
 
 @router.get("/styles/{style_id}", response_model=StyleDetail)
-def get_style(style_id: str) -> StyleDetail:
+def get_style(style_id: str, user: dict = Depends(current_user)) -> StyleDetail:
     """Metadata of one style: glyphs, learned habits, AI model status."""
-    meta = _meta_or_404(style_id)
+    meta = _meta_or_404(style_id, user)
     debug = sorted(p.name for p in style_store.style_dir(style_id).glob("samples_debug_*.jpg"))
     return StyleDetail(**{**meta, "has_habits": bool(meta.get("habits")), "debug_images": debug})
 
 
 @router.get("/styles/{style_id}/glyphs/{file}", response_class=FileResponse)
-def get_glyph(style_id: str, file: str) -> FileResponse:
+def get_glyph(style_id: str, file: str, user: dict = Depends(current_user)) -> FileResponse:
     """Serve one glyph PNG (for previews)."""
-    meta = _meta_or_404(style_id)
+    meta = _meta_or_404(style_id, user)
     if file not in {g["file"] for g in meta["glyphs"]}:  # also blocks path tricks like ../
         raise HTTPException(404, f"Glyph '{file}' not found in style '{style_id}'")
     return FileResponse(style_store.style_dir(style_id) / "glyphs" / file, media_type="image/png")
 
 
 @router.get("/styles/{style_id}/debug/{file}", response_class=FileResponse)
-def get_debug_image(style_id: str, file: str) -> FileResponse:
+def get_debug_image(style_id: str, file: str, user: dict = Depends(current_user)) -> FileResponse:
     """Serve a 'what was detected' overlay from habit learning."""
-    _meta_or_404(style_id)
+    _meta_or_404(style_id, user)
     names = {p.name for p in style_store.style_dir(style_id).glob("samples_debug_*.jpg")}
     if file not in names:
         raise HTTPException(404, f"Debug image '{file}' not found")
@@ -237,9 +252,10 @@ def get_debug_image(style_id: str, file: str) -> FileResponse:
 
 
 @router.delete("/styles/{style_id}", status_code=204)
-def delete_style(style_id: str) -> None:
+def delete_style(style_id: str, user: dict = Depends(current_user)) -> None:
     """Delete a style and everything in it."""
-    _meta_or_404(style_id)
+    _meta_or_404(style_id, user)
     if style_id in _training:
         raise HTTPException(409, "This style is being trained; try again when training finishes.")
     style_store.delete_style(style_id)
+    db.remove_style(style_id)

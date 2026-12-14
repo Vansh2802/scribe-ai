@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { listStyles } from "./api.js";
+import { LOGGED_OUT_EVENT, listStyles, logout, me } from "./api.js";
+import LoginPage from "./pages/LoginPage.jsx";
 import StylesPage from "./pages/StylesPage.jsx";
 import WritePage from "./pages/WritePage.jsx";
 
 /**
- * Top-level layout: two tabs.
+ * Top-level layout.
+ * Logged out: the login / create-account card.
+ * Logged in: two tabs.
  *  - "Write": pick a style, type text, see a live preview, download.
  *  - "My handwriting": upload scans to create styles, browse and delete them.
  * The style list lives here so both pages share it.
  */
 export default function App() {
+  const [user, setUser] = useState(undefined); // undefined = still checking, null = logged out
   const [tab, setTab] = useState("write");
   const [styles, setStyles] = useState([]);
   const [selectedId, setSelectedId] = useState("");
@@ -23,13 +27,40 @@ export default function App() {
       // keep the selection valid: default to the newest style
       setSelectedId((cur) => (list.some((s) => s.style_id === cur) ? cur : list[0]?.style_id || ""));
     } catch (e) {
-      setLoadError(`Can't reach the backend (${e.message}). Is uvicorn running on port 8000?`);
+      if (e.status !== 401) setLoadError(`Can't load your styles (${e.message}).`);
     }
   }, []);
 
+  // On start: are we already logged in (cookie from an earlier visit)?
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    me()
+      .then(setUser)
+      .catch((e) => {
+        setUser(null);
+        if (e.status !== 401) setLoadError(`Can't reach the backend (${e.message}). Is uvicorn running on port 8000?`);
+      });
+  }, []);
+
+  // Any 401 (e.g. the login expired) sends us back to the login screen.
+  useEffect(() => {
+    const onLoggedOut = () => setUser(null);
+    window.addEventListener(LOGGED_OUT_EVENT, onLoggedOut);
+    return () => window.removeEventListener(LOGGED_OUT_EVENT, onLoggedOut);
+  }, []);
+
+  useEffect(() => {
+    if (user) refresh();
+    else {
+      setStyles([]);
+      setSelectedId("");
+    }
+  }, [user, refresh]);
+
+  async function doLogout() {
+    await logout();
+    setUser(null);
+    setTab("write");
+  }
 
   return (
     <div className="app">
@@ -37,20 +68,37 @@ export default function App() {
         <div className="brand">
           WriteLike <span>AI</span>
         </div>
-        <nav>
-          <button className={tab === "write" ? "active" : ""} onClick={() => setTab("write")}>
-            Write
-          </button>
-          <button className={tab === "styles" ? "active" : ""} onClick={() => setTab("styles")}>
-            My handwriting
-          </button>
-        </nav>
+        {user && (
+          <>
+            <nav>
+              <button className={tab === "write" ? "active" : ""} onClick={() => setTab("write")}>
+                Write
+              </button>
+              <button className={tab === "styles" ? "active" : ""} onClick={() => setTab("styles")}>
+                My handwriting
+              </button>
+            </nav>
+            <div className="account">
+              <span className="muted small">{user.email}</span>
+              <button className="btn small" onClick={doLogout}>
+                Log out
+              </button>
+            </div>
+          </>
+        )}
       </header>
 
       {loadError && <div className="alert error">{loadError}</div>}
 
       <main>
-        {tab === "write" ? (
+        {user === undefined ? null : user === null ? (
+          <LoginPage
+            onLoggedIn={(u) => {
+              setLoadError("");
+              setUser(u);
+            }}
+          />
+        ) : tab === "write" ? (
           <WritePage
             styles={styles}
             selectedId={selectedId}

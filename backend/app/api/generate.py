@@ -2,20 +2,24 @@
 import io
 import zipfile
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from PIL import Image
 
 from app import config
-from app.core import style_store
+from app.api.auth import current_user
+from app.core import db, style_store
 from app.core.render import render_text
 from app.models.schemas import GenerateRequest
 
 router = APIRouter()
 
 
-def _load_or_404(style_id: str) -> style_store.StyleProfile:
+def _load_or_404(style_id: str, user: dict) -> style_store.StyleProfile:
+    """Load a style the user owns; 404 if missing or someone else's."""
+    if not db.owns_style(str(user["_id"]), style_id):
+        raise HTTPException(404, f"Style '{style_id}' not found")
     try:
         return style_store.load_style(style_id)
     except (FileNotFoundError, ValueError):
@@ -46,17 +50,17 @@ def _build_output(req: GenerateRequest, style: style_store.StyleProfile) -> tupl
 
 @router.post("/generate", responses={200: {"content": {
     "image/png": {}, "application/pdf": {}, "application/zip": {}}}})
-async def generate(req: GenerateRequest) -> Response:
+async def generate(req: GenerateRequest, user: dict = Depends(current_user)) -> Response:
     """Render text. png+1 page -> PNG, png+many pages -> ZIP of PNGs, pdf -> PDF."""
-    style = await run_in_threadpool(_load_or_404, req.style_id)
+    style = await run_in_threadpool(_load_or_404, req.style_id, user)
     body, media, filename = await run_in_threadpool(_build_output, req, style)
     return Response(body, media_type=media,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.post("/generate/preview", responses={200: {"content": {"image/png": {}}}})
-async def preview(req: GenerateRequest) -> Response:
+async def preview(req: GenerateRequest, user: dict = Depends(current_user)) -> Response:
     """Fast low-resolution preview of the first page only (PNG)."""
-    style = await run_in_threadpool(_load_or_404, req.style_id)
+    style = await run_in_threadpool(_load_or_404, req.style_id, user)
     pages = await run_in_threadpool(render_text, req.text, style, req.options, config.PREVIEW_DPI)
     return Response(_png_bytes(pages[0]), media_type="image/png")

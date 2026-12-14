@@ -35,6 +35,8 @@ clarity over cleverness.
 
 ## Folder map
 - `backend/app/config.py`: the single source of truth for all numbers and paths.
+  Secrets and the MongoDB address come from env vars (`WRITELIKE_SECRET`,
+  `WRITELIKE_MONGO_URL`, `WRITELIKE_DB`, `WRITELIKE_COOKIE_SECURE`).
 - `backend/app/core/`
   - `charset.py`: the character set, Windows-safe names, and `get_layout()`. The
     template and the segmenter both use this layout.
@@ -47,15 +49,25 @@ clarity over cleverness.
   - `images.py`: loads any upload (JPG/PNG/PDF) as page images.
   - `learn.py`: learns habits from free handwriting pages.
   - `glyph_model.py`: the CVAE letter model (training and generation).
-- `backend/app/api/`: the routers (`templates`, `styles`, `generate`).
+  - `db.py`: MongoDB (pymongo). `users` (email, bcrypt hash) and `styles`
+    (`_id` = style_id, `owner_id`). Only ownership lives in Mongo; glyphs, meta.json
+    and the model stay on disk.
+  - `security.py`: bcrypt password hashing and JWT create/read.
+- `backend/app/api/`: the routers (`auth`, `templates`, `styles`, `generate`).
+  `auth.current_user` is the dependency every style/generate endpoint uses. It
+  reads the JWT from a `Bearer` header or from the httpOnly cookie. Someone
+  else's style answers 404, not 403.
   `models/schemas.py` holds the pydantic models.
 - `backend/scripts/`: CLIs (`make_template`, `make_fake_scan`, `process_scan`,
-  `render_text`).
-- `backend/tests/`: pytest. `conftest.py` redirects storage to a temp dir and builds
-  fake scans.
+  `render_text`, `claim_styles`). `claim_styles` gives styles that have no owner
+  (old ones, or ones made with `process_scan`) to an account.
+- `backend/tests/`: pytest. `conftest.py` redirects storage to a temp dir, swaps
+  MongoDB for mongomock, and builds fake scans.
 - `frontend/`: Vite + React 18, plain JSX (no TypeScript, no UI library).
   - `src/api.js`: every backend call goes through here.
-  - `src/App.jsx`: tabs and the shared style list.
+  - `src/App.jsx`: login gate, tabs and the shared style list. `api.js` fires
+    `LOGGED_OUT_EVENT` on any 401, which sends the user back to the login screen.
+  - `src/pages/LoginPage.jsx`: log in / create account.
   - `src/pages/StylesPage.jsx`: template download, upload, and the style list with
     a glyph grid.
   - `src/pages/WritePage.jsx`: the text box, options, and a live preview (500 ms
@@ -64,12 +76,14 @@ clarity over cleverness.
   - Defaults in `WritePage.jsx` must mirror `config.py`.
 
 ## How to run (PowerShell, from backend\)
+MongoDB must be running locally (Windows service `MongoDB`, port 27017).
 ```
 py -3.11 -m venv .venv ; .\.venv\Scripts\Activate.ps1 ; pip install -r requirements.txt
 python scripts\make_template.py
 python scripts\make_fake_scan.py
 python scripts\process_scan.py <scans...> --name test --debug
 python scripts\render_text.py --style <id> --text "..." --out storage\outputs\
+python scripts\claim_styles.py --email <your account>
 uvicorn app.main:app --reload        # docs at /docs
 python -m pytest -q
 ```
@@ -83,13 +97,16 @@ Frontend (from frontend\): `npm install`, then `npm run dev` (http://localhost:5
 - Use `pathlib`, never string paths. Glyph filenames come from `charset.safe_name`
   (`lower_a`/`upper_A`), because Windows filenames are case-insensitive.
 - Run CPU-heavy work in API handlers through `run_in_threadpool`.
-- Do not add a database or auth yet.
+- Mongo calls in `async` handlers go through `run_in_threadpool` (pymongo blocks).
+- Every new style/generate endpoint must take `user = Depends(current_user)` and
+  check ownership (`db.owns_style`) before touching disk.
 - If you change the template geometry, also bump `SHEET_ID`, because old scans will
   no longer match the layout.
 
 ## Roadmap
 - **Week 3 (done):** React frontend with upload, a text box, an options panel and a
   live preview.
-- **Later:** MongoDB plus user accounts, so styles belong to users.
 - **Done:** habits learned from free pages, and the CVAE letter model.
+- **Done:** MongoDB plus user accounts (email + password, JWT in an httpOnly
+  cookie), so styles belong to users.
 - **Later:** joined cursive (needs a large generative model trained on a GPU).

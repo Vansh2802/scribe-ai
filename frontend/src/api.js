@@ -1,8 +1,14 @@
 // Thin wrapper around the FastAPI backend.
 // All paths start with /api; Vite's dev server proxies them to port 8000.
+// Login uses an httpOnly cookie set by the backend. The browser sends it with
+// every same-origin request (fetch and <img>), so no token handling is needed here.
 
-/** Turn a failed response into an Error with the backend's message. */
+/** Fired on any 401 so App can show the login screen again. */
+export const LOGGED_OUT_EVENT = "writelike:logged-out";
+
+/** Turn a failed response into an Error with the backend's message (and .status). */
 async function fail(res) {
+  if (res.status === 401) window.dispatchEvent(new Event(LOGGED_OUT_EVENT));
   let msg = `${res.status} ${res.statusText}`;
   try {
     const body = await res.json();
@@ -11,7 +17,9 @@ async function fail(res) {
   } catch {
     /* not JSON — keep the status text */
   }
-  throw new Error(msg);
+  const err = new Error(msg);
+  err.status = res.status;
+  throw err;
 }
 
 async function json(res) {
@@ -20,6 +28,23 @@ async function json(res) {
 }
 
 export const TEMPLATE_URL = "/api/template";
+
+/** POST a JSON body and parse the JSON reply. */
+const postJson = (url, body) =>
+  fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(json);
+
+/** The logged-in user ({id, email, created_at}); rejects with status 401 if logged out. */
+export const me = () => fetch("/api/auth/me").then(json);
+
+/** Create an account (and log in). Returns {user, access_token}. */
+export const register = (email, password) => postJson("/api/auth/register", { email, password });
+
+/** Log in. Returns {user, access_token}. */
+export const login = (email, password) => postJson("/api/auth/login", { email, password });
+
+export async function logout() {
+  await fetch("/api/auth/logout", { method: "POST" });
+}
 
 export const glyphUrl = (styleId, file) => `/api/styles/${styleId}/glyphs/${file}`;
 

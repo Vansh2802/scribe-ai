@@ -165,12 +165,12 @@ def model_path(style_id: str) -> Path:
     return style_dir(style_id) / "glyph_model.pt"
 
 
-def list_styles() -> list[dict]:
-    """Summary of every saved style, newest first."""
+def list_styles(only: set[str] | None = None) -> list[dict]:
+    """Summary of saved styles, newest first. `only` limits it to these ids."""
     out = []
     if config.STYLES_DIR.exists():
         for d in config.STYLES_DIR.iterdir():
-            if (d / "meta.json").exists():
+            if (only is None or d.name in only) and (d / "meta.json").exists():
                 m = load_meta(d.name)
                 out.append({"style_id": m["style_id"], "name": m["name"],
                             "created_at": m["created_at"], "glyph_count": m["glyph_count"],
