@@ -1,4 +1,5 @@
 """Generation endpoints: text -> handwritten PNG / ZIP / PDF."""
+import base64
 import io
 import zipfile
 
@@ -11,7 +12,7 @@ from app import config
 from app.api.auth import current_user
 from app.core import db, style_store
 from app.core.render import render_text
-from app.models.schemas import GenerateRequest
+from app.models.schemas import GenerateRequest, PagePreviews
 
 router = APIRouter()
 
@@ -64,3 +65,17 @@ async def preview(req: GenerateRequest, user: dict = Depends(current_user)) -> R
     style = await run_in_threadpool(_load_or_404, req.style_id, user)
     pages = await run_in_threadpool(render_text, req.text, style, req.options, config.PREVIEW_DPI)
     return Response(_png_bytes(pages[0]), media_type="image/png")
+
+
+def _jpeg_data_url(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=config.PREVIEW_JPEG_QUALITY)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+@router.post("/generate/pages", response_model=PagePreviews)
+async def preview_pages(req: GenerateRequest, user: dict = Depends(current_user)) -> PagePreviews:
+    """Low-resolution preview of EVERY page (for checking a whole assignment before export)."""
+    style = await run_in_threadpool(_load_or_404, req.style_id, user)
+    pages = await run_in_threadpool(render_text, req.text, style, req.options, config.PREVIEW_DPI)
+    return PagePreviews(pages=[await run_in_threadpool(_jpeg_data_url, p) for p in pages])

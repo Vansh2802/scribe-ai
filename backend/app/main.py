@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pymongo.errors import ConnectionFailure
 
 from app import config
-from app.api import auth, generate, styles, templates
+from app.api import auth, convert, generate, styles, templates
 from app.models.schemas import Health
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -52,3 +52,4 @@ app.include_router(auth.router, prefix="/api", tags=["auth"])
 app.include_router(templates.router, prefix="/api", tags=["template"])
 app.include_router(styles.router, prefix="/api", tags=["styles"])
 app.include_router(generate.router, prefix="/api", tags=["generate"])
+app.include_router(convert.router, prefix="/api", tags=["convert"])

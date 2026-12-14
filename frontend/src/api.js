@@ -119,3 +119,13 @@ export function saveBlob(blob, filename) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** Read the text out of an assignment file (PDF / .docx / .txt). Returns {filename, text, chars, truncated}. */
+export function extractAssignment(file) {
+  const form = new FormData();
+  form.append("file", file);
+  return fetch("/api/convert/extract", { method: "POST", body: form }).then(json);
+}
+
+/** Low-res preview of every page. Returns {pages: [JPEG data URLs]}. */
+export const previewPages = (body) => postJson("/api/generate/pages", body);

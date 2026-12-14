@@ -42,6 +42,19 @@ class GenerateRequest(BaseModel):
     format: Literal["png", "pdf"] = "png"
 
 
+class AssignmentText(BaseModel):
+    """Text read from an uploaded assignment (Convert page)."""
+    filename: str
+    text: str
+    chars: int
+    truncated: bool = Field(False, description=f"True if cut at {config.MAX_TEXT_CHARS} characters")
+
+
+class PagePreviews(BaseModel):
+    """Every handwritten page as a small JPEG data URL."""
+    pages: list[str]
+
+
 class StyleCreated(BaseModel):
     """Returned after uploading template scans and/or writing samples."""
     style_id: str

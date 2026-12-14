@@ -109,6 +109,15 @@ MAX_PDF_PAGES: int = 20
 PDF_RENDER_DPI: int = 200            # PDF pages are rasterised at this resolution
 
 # --------------------------------------------------------------------------
+# Convert an assignment (PDF / Word / text file -> handwritten pages)
+# --------------------------------------------------------------------------
+ASSIGNMENT_EXTENSIONS: set[str] = {".pdf", ".docx", ".txt", ".md"}
+MIN_NOTE_PHOTOS: int = 3             # the Convert page asks for at least 3 photos of your notes
+PARAGRAPH_SHORT_LINE: float = 0.7    # a PDF line shorter than 70 % of the longest ends its paragraph
+PARAGRAPH_GAP: float = 1.5           # a gap above a PDF line > 1.5x the usual line step = blank line
+PREVIEW_JPEG_QUALITY: int = 80       # all-pages preview is sent as JPEG (smaller than PNG)
+
+# --------------------------------------------------------------------------
 # Habit learning (free handwriting pages -> style statistics)
 # --------------------------------------------------------------------------
 # Ink detection on phone photos (see learn.ink_mask):

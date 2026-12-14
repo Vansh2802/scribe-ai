@@ -56,6 +56,10 @@ clarity over cleverness.
   - `render.py`: turns text into page images, plus `save_png` and `save_pdf`.
   - `images.py`: loads any upload (JPG/PNG/PDF) as page images.
   - `learn.py`: learns habits from free handwriting pages.
+  - `assignment.py`: reads the text out of an assignment (PDF via PyMuPDF, .docx
+    straight from its XML, .txt). PDF lines are joined back into paragraphs
+    (short line or bigger gap = paragraph end). No OCR, so photos of typed pages
+    are refused with a message.
   - `glyph_model.py`: the CVAE letter model (training and generation).
   - `joins.py`: joined writing, a CPU prototype that uses geometry only. It finds
     each lowercase letter's exit point (right edge) and entry point (left edge)
@@ -67,7 +71,9 @@ clarity over cleverness.
     (`_id` = style_id, `owner_id`). Only ownership lives in Mongo; glyphs, meta.json
     and the model stay on disk.
   - `security.py`: bcrypt password hashing and JWT create/read.
-- `backend/app/api/`: the routers (`auth`, `templates`, `styles`, `generate`).
+- `backend/app/api/`: the routers (`auth`, `templates`, `styles`, `generate`, `convert`).
+  `convert` has `POST /convert/extract`; `generate` also has `POST /generate/pages`
+  (every page as a small JPEG, for the Convert preview).
   `auth.current_user` is the dependency every style/generate endpoint uses. It
   reads the JWT from a `Bearer` header or from the httpOnly cookie. Someone
   else's style answers 404, not 403.
@@ -84,6 +90,9 @@ clarity over cleverness.
   - `src/pages/LoginPage.jsx`: log in / create account.
   - `src/pages/StylesPage.jsx`: template download, upload, and the style list with
     a glyph grid.
+  - `src/pages/ConvertPage.jsx` (default tab): 1) at least 3 photos of your notes
+    or a saved style, 2) the assignment file with its text shown for checking,
+    3) convert, preview every page, export PDF.
   - `src/pages/WritePage.jsx`: the text box, options, and a live preview (500 ms
     debounce; stale requests are aborted).
   - `vite.config.js`: proxies `/api` to `127.0.0.1:8000`.

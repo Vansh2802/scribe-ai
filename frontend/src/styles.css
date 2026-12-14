@@ -133,3 +133,10 @@ table.habits td:last-child { font-weight: 600; color: var(--accent); }
 .login { max-width: 380px; margin: 40px auto 0; }
 .login form .btn { width: 100%; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -1px; border: 1px solid var(--border); }
+.locked { opacity: 0.55; }
+.top-gap { margin-top: 12px; }
+.bottom-gap { margin-bottom: 12px; }
+.inline-pick { display: flex; gap: 8px; }
+.inline-pick select { flex: 1; }
+.preview.pages { flex-direction: column; align-items: center; gap: 16px; max-height: calc(100vh - 120px); overflow-y: auto; }
+.preview.pages figure { margin: 0; width: 100%; max-width: 640px; text-align: center; }
