@@ -19,6 +19,7 @@ from pathlib import PurePath
 from xml.etree import ElementTree
 
 from app import config
+from app.core.charset import WORDS
 from app.core.images import is_pdf
 
 # Typographic characters a template doesn't have -> the plain ones it does.
@@ -178,3 +179,35 @@ def extract_text(filename: str, data: bytes) -> tuple[str, bool]:
         return text, False
     cut = text.rfind(" ", 0, config.MAX_TEXT_CHARS)  # don't stop in the middle of a word
     return text[: cut if cut > 0 else config.MAX_TEXT_CHARS], True
+
+
+def subject_words(text: str) -> list[str]:
+    """The assignment's own words worth writing whole on the assignment word page.
+
+    These are the words that make up most of the ink on its pages but are not on
+    the common word sheet: "container", "Docker", "virtualisation". A word
+    must be at least EXTRA_MIN_LETTERS long and appear EXTRA_MIN_COUNT times;
+    the most letters saved (uses x length) come first. Each word is kept in
+    the spelling used most often ("Docker", not "docker"). Words are cut out
+    the same way `render.py` looks them up: punctuation around them stripped,
+    letters only, not in capitals.
+    """
+    common = {w.lower() for w in WORDS}
+    forms: dict[str, dict[str, int]] = {}  # "docker" -> {"Docker": 5, "docker": 1}
+    for token in text.split():
+        word = token.strip(config.WORD_BANK_STRIP)
+        if (len(word) < config.EXTRA_MIN_LETTERS or not word.isalpha() or word.isupper()
+                or word.lower() in common):
+            continue
+        spellings = forms.setdefault(word.lower(), {})
+        spellings[word] = spellings.get(word, 0) + 1
+
+    ranked = []
+    for key, spellings in forms.items():
+        uses = sum(spellings.values())
+        if uses >= config.EXTRA_MIN_COUNT:
+            # most used spelling; on a tie the lowercase one (it fits mid-sentence)
+            best = max(spellings, key=lambda s: (spellings[s], s.islower()))
+            ranked.append((uses * len(key), best))
+    ranked.sort(key=lambda r: -r[0])  # stable: equal scores keep text order
+    return [w for _, w in ranked]

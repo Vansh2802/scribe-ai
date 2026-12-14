@@ -92,6 +92,7 @@ code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
 .glyph-grid figure { margin: 0; background: #fdfbf3; border: 1px solid var(--border); border-radius: 6px; text-align: center; padding: 4px; }
 .glyph-grid img { height: 40px; width: 100%; object-fit: scale-down; } /* never enlarge tiny glyphs like "." */
 .glyph-grid figcaption { font-size: 11px; color: #888; }
+.glyph-grid.words { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
 
 .segmented { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
 .segmented button { flex: 1; border: 0; background: none; padding: 6px; cursor: pointer; font: inherit; color: var(--text); text-transform: capitalize; }
@@ -140,3 +141,7 @@ table.habits td:last-child { font-weight: 600; color: var(--accent); }
 .inline-pick select { flex: 1; }
 .preview.pages { flex-direction: column; align-items: center; gap: 16px; max-height: calc(100vh - 120px); overflow-y: auto; }
 .preview.pages figure { margin: 0; width: 100%; max-width: 640px; text-align: center; }
+.part { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+.part h3 { font-size: 14px; margin: 0 0 4px; }
+.part .inline-pick input[type="file"] { flex: 1; }
+.alert.warn { background: var(--accent-soft); }

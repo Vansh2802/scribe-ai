@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   TEMPLATE_URL,
+  WORD_SHEET_URL,
   addSamples,
   addTemplate,
   createStyle,
@@ -9,6 +10,7 @@ import {
   deleteStyle,
   getStyle,
   glyphUrl,
+  wordUrl,
   trainModel,
 } from "../api.js";
 
@@ -25,6 +27,8 @@ const HABIT_LABELS = {
   baseline_wobble: ["Baseline wobble", (v) => `${v}× x-height`],
   line_tilt_deg: ["Line tilt", (v) => `±${v}°`],
   crossout_rate: ["Crossed-out words", (v) => `${(v * 100).toFixed(1)}%`],
+  size_on_rule: ["Size on ruled paper", (v) => `${Math.round(v * 100)}% of the line gap`],
+  blank_line_rate: ["Empty lines between points", (v) => (v >= 0.2 ? `yes (${Math.round(v * 100)}% of new lines)` : "no")],
 };
 
 /** Build a handwriting style: notes (habits) + template (letters) + AI model. */
@@ -61,6 +65,14 @@ function HowTo() {
             Download template
           </a>{" "}
           print it at 100%, write each character in its boxes, then add it to the same style.
+        </li>
+        <li>
+          <b>Word sheet → whole words.</b>{" "}
+          <a className="btn small" href={WORD_SHEET_URL} download>
+            Download word sheet
+          </a>{" "}
+          write the most common words (the, of, and, is …) once each. They are pasted in whole, exactly as you wrote
+          them, so the most frequent words on a page are really yours. Add it like the template.
         </li>
         <li>
           <b>AI model → endless variants.</b> Train a small neural network on your letters so no two letters in a
@@ -266,6 +278,7 @@ function StyleRow({ style, refresh, onUseStyle }) {
           <b>{style.name}</b>{" "}
           <Badge ok={style.has_habits}>habits {style.has_habits ? "✓" : "–"}</Badge>{" "}
           <Badge ok={style.glyph_count > 0}>letters {style.glyph_count > 0 ? style.glyph_count : "–"}</Badge>{" "}
+          <Badge ok={style.word_count > 0}>words {style.word_count > 0 ? style.word_count : "–"}</Badge>{" "}
           <Badge ok={status === "ready"}>AI {status === "ready" ? "✓" : status === "training" ? "…" : "–"}</Badge>
         </div>
         <div className="row-actions">
@@ -274,8 +287,8 @@ function StyleRow({ style, refresh, onUseStyle }) {
           </button>
           <FileButton label={busy === "samples" ? "Learning…" : "+ Notes"} max={10} disabled={!!busy}
             onFiles={upload("samples", addSamples, 10)} />
-          <FileButton label={busy === "template" ? "Reading…" : style.glyph_count ? "Replace template" : "+ Template"}
-            max={3} disabled={!!busy || training} onFiles={upload("template", addTemplate, 3)} />
+          <FileButton label={busy === "template" ? "Reading…" : "+ Template / word sheet"}
+            max={6} disabled={!!busy || training} onFiles={upload("template", addTemplate, 6)} />
           <button className="btn" disabled={!!busy || training || style.glyph_count === 0}
             title={style.glyph_count === 0 ? "Add the template first" : "Train the AI letter model"}
             onClick={() => run("train", () => trainModel(style.style_id))}>
@@ -373,6 +386,19 @@ function StyleRow({ style, refresh, onUseStyle }) {
             </>
           ) : (
             <p className="muted small">No letter shapes yet. A stand-in font is used until you add the template.</p>
+          )}
+          {detail.words.length > 0 && (
+            <>
+              <h3>Whole words</h3>
+              <div className="glyph-grid words">
+                {detail.words.filter((w) => w.variant === 0).map((w) => (
+                  <figure key={w.file}>
+                    <img src={wordUrl(style.style_id, w.file)} alt={w.word} loading="lazy" />
+                    <figcaption>{w.word}</figcaption>
+                  </figure>
+                ))}
+              </div>
+            </>
           )}
         </div>
       )}

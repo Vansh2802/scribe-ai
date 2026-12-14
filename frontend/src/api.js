@@ -28,6 +28,7 @@ async function json(res) {
 }
 
 export const TEMPLATE_URL = "/api/template";
+export const WORD_SHEET_URL = "/api/template/words";
 
 /** POST a JSON body and parse the JSON reply. */
 const postJson = (url, body) =>
@@ -47,6 +48,7 @@ export async function logout() {
 }
 
 export const glyphUrl = (styleId, file) => `/api/styles/${styleId}/glyphs/${file}`;
+export const wordUrl = (styleId, file) => `/api/styles/${styleId}/words/${file}`;
 
 export const listStyles = () => fetch("/api/styles").then(json);
 
@@ -67,7 +69,7 @@ function upload(url, files, name) {
   return fetch(url, { method: "POST", body: form }).then(json);
 }
 
-/** New style from 1–3 filled-in template scans (letter shapes). */
+/** New style from filled-in template and/or word sheet scans (letter shapes, whole words). */
 export const createStyle = (name, files) => upload("/api/styles", files, name);
 
 /** New style from pages of normal handwriting (learns habits only). */
@@ -76,8 +78,14 @@ export const createStyleFromSamples = (name, files) => upload("/api/styles/sampl
 /** Re-learn habits of an existing style from more handwriting pages. */
 export const addSamples = (id, files) => upload(`/api/styles/${id}/samples`, files);
 
-/** Add (or replace) the letter shapes of an existing style from template scans. */
+/** Add (or replace) the letters and/or whole words of an existing style (only what was uploaded is replaced). */
 export const addTemplate = (id, files) => upload(`/api/styles/${id}/template`, files);
+
+/** Pick the assignment's own subject words for one extra page; returns {words, left_out}. */
+export const makeExtraSheet = (id, text) => postJson(`/api/styles/${id}/extra-sheet`, { text });
+
+/** Download link of the assignment word page made last for this style. */
+export const extraSheetUrl = (id) => `/api/styles/${id}/extra-sheet`;
 
 /** Start training the AI letter model; poll getStyle() for progress. */
 export async function trainModel(id) {

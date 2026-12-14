@@ -101,7 +101,7 @@ X_HEIGHT_CHARS: str = "acemnorsuvwxz"
 # Upload limits (API)
 # --------------------------------------------------------------------------
 MAX_UPLOAD_BYTES: int = 15 * 1024 * 1024
-MAX_UPLOAD_FILES: int = 3            # template scans
+MAX_UPLOAD_FILES: int = 6            # template scans: 3 letter pages + 3 word pages
 MAX_SAMPLE_FILES: int = 10           # free handwriting samples
 ALLOWED_IMAGE_TYPES: set[str] = {"image/jpeg", "image/png", "image/jpg", "application/pdf"}
 MAX_TEXT_CHARS: int = 20000          # a full assignment
@@ -131,6 +131,9 @@ RULE_MIN_LEN_FRAC: float = 0.10      # straight runs longer than 10 % of the pag
 RULE_TOLERANCE_PX: int = 5           # rules may bend this much (photo of a curved page)
 RED_MARK_MIN: int = 50               # red minus blue (normalised) above this = red mark, not your pen
 PEN_CORE_PERCENTILE: float = 70.0    # pen colour = median of the darkest 30 % of ink pixels
+RULE_FAINT_DARKNESS: int = 20        # ruled lines are faint: anything this much darker than paper
+RULE_LEN_FRAC: float = 0.25          # a ruled line is at least 1/4 of the page wide
+RULE_MIN_LINES: int = 8              # a page needs this many ruled lines to measure their gap
 # Phone photos wash pen colours out, so the measured colour is snapped to the
 # nearest common pen (RGB). Below PEN_GREY_CHROMA the ink counts as black.
 PEN_COLOURS: dict[str, tuple[int, int, int]] = {
@@ -166,7 +169,10 @@ DEFAULT_HABITS: dict[str, float] = {
     "baseline_wobble": 0.08,    # std of word baseline offset / x-height
     "line_tilt_deg": 0.6,       # std of whole-line tilt
     "crossout_rate": 0.0,       # crossed-out words per word written
+    "size_on_rule": 0.38,       # x-height / ruled-line gap (= DEFAULT_FONT_SIZE)
+    "blank_line_rate": 0.0,     # share of new lines that skip a ruled line
 }
+BLANK_LINE_HABIT_MIN: float = 0.2  # skip this often or more -> leave an empty line between paragraphs
 
 # Mistakes: a crossed-out "typo" word written before the real word.
 MISTAKE_RATE_CAP: float = 0.03       # never more than 3 % of words
@@ -217,6 +223,23 @@ MARGIN_BOTTOM_MM: float = 15.0
 # Variation (all multiplied by the 0..1 "variation" option)
 SIZE_JITTER: float = 0.04          # +-4 % glyph size
 ROTATION_JITTER_DEG: float = 2.0   # +-2 degrees
+# Every letter is drawn a little differently each time (like a real hand):
+WARP_AMPLITUDE: float = 0.035      # smooth bend of the letter, as a fraction of its height
+WARP_GRID: int = 3                 # bend points per side (3 = gentle, low-frequency bends)
+WIDTH_JITTER: float = 0.06         # +-6 % narrower/wider
+INK_PRESSURE_MIN: float = 0.82     # lightest pen pressure (alpha factor) at full variation
+
+# "Phone photo" look (core/photo.py)
+PHOTO_DESK_MARGIN: float = 0.04       # desk visible around the page, fraction of page size
+PHOTO_DESK_COLOURS: list[tuple[int, int, int]] = [(92, 70, 52), (60, 60, 64), (150, 125, 95), (35, 35, 38)]
+PHOTO_PERSPECTIVE: float = 0.018      # corners move up to 1.8 % of the page width
+PHOTO_VIGNETTE: float = 0.35          # how much darker the corners are than the centre
+PHOTO_SHADOW: float = 0.3             # darkest shadow at the page edge
+PHOTO_COLOUR_CAST: float = 0.06       # +-6 % red vs blue (warm lamp / daylight)
+PHOTO_PAPER_TEXTURE: float = 0.012    # paper blotchiness
+PHOTO_BLUR_PX: float = 0.6
+PHOTO_NOISE: float = 3.0              # camera noise (grey levels)
+PHOTO_JPEG_QUALITY: int = 82
 BASELINE_JITTER_PX: float = 1.5    # +-1.5 px at 300 DPI (scaled to render DPI)
 DRIFT_AMPLITUDE_PX: float = 4.0    # slow sine drift of the baseline (300 DPI px)
 DRIFT_WAVELENGTH_MM: float = 120.0
@@ -242,3 +265,30 @@ LOWER_FROM_UPPER_SCALE: float = 0.78
 # Fallback font for characters with no glyph at all (Windows fonts first).
 FALLBACK_FONTS: list[str] = ["segoepr.ttf", "arial.ttf", "DejaVuSans.ttf"]
 DEFAULT_INK_RGB: tuple[int, int, int] = (25, 35, 110)
+
+# --- Word bank: whole words from the word sheet, pasted in by core/render.py ---
+WORD_BANK_X_HEIGHT = 40          # every saved word is scaled so its x-height is this many px
+WORD_BANK_STRIP = ".,;:!?'\"()[]"  # punctuation written separately around a bank word
+
+# --- Word sheet layout (core/charset.get_word_layout), mm on an A4 page ---
+WORD_SHEET_PDF_PATH: Path = STORAGE_DIR / "word_sheet.pdf"
+WORD_SHEET_ID: str = "WW1"       # printed on every word page (layout version)
+WORD_TOP_N: int = 20             # the most frequent words ...
+WORD_TOP_COPIES: int = 3         # ... are written this many times
+WORD_BOX_H_MM: float = 15.0
+WORD_LABEL_H_MM: float = 4.0     # printed word above its boxes
+WORD_ROW_H_MM: float = 21.0      # label + box + gap
+WORD_BOX_MIN_W_MM: float = 22.0
+WORD_BOX_EXTRA_MM: float = 10.0  # box width = extra + per_letter * letters
+WORD_BOX_MM_PER_LETTER: float = 5.5
+WORD_GROUP_GAP_MM: float = 6.0
+WORD_GRID_LEFT_MM: float = 12.0
+WORD_GRID_RIGHT_MM: float = 198.0
+WORD_GRID_BOTTOM_MM: float = 276.0  # bottom markers start at 279
+
+# --- Assignment word page (charset.get_extra_layout, assignment.subject_words) ---
+EXTRA_SHEET_ID: str = "WA1"      # printed on the page (layout version)
+EXTRA_MIN_LETTERS: int = 4       # shorter words are quick to build from letters
+EXTRA_MIN_COUNT: int = 2         # a word must appear at least this often to be worth writing
+EXTRA_TOP_N: int = 6             # the most used subject words ...
+EXTRA_TOP_COPIES: int = 2        # ... are written twice, so repeats don't look identical

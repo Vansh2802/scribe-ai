@@ -111,3 +111,10 @@ def test_preview_every_page(style_id):
 def test_convert_needs_login():
     other = TestClient(app)
     assert other.post("/api/convert/extract", files={"file": ("a.txt", b"x", "text/plain")}).status_code == 401
+
+
+def test_export_photos_as_jpg(style_id):
+    r = client.post("/api/generate", json={"style_id": style_id, "text": "Hello there",
+                                           "options": {"look": "photo"}, "format": "jpg"})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert r.content[:2] == b"\xff\xd8"

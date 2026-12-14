@@ -4,7 +4,7 @@ import { generate, preview, saveBlob } from "../api.js";
 // Defaults mirror backend/app/config.py so the UI starts where the API does.
 const DEFAULT_OPTIONS = {
   paper: "ruled",
-  font_size: 0.38,
+  font_size: null, // null = as big as you write on ruled paper (learned from your notes)
   line_spacing: 9,
   margin_left: 30,
   margin_right: 15,
@@ -16,6 +16,7 @@ const DEFAULT_OPTIONS = {
   mistakes: true, // occasional crossed-out typo, at your own rate
   ai_letters: true, // mix in new letter variants from the trained model
   joined: false, // link lowercase letters with pen strokes (cursive prototype)
+  real_words: true, // paste whole words from your word sheet where possible
 };
 const MAX_CHARS = 20000; // a full assignment
 const PREVIEW_DELAY_MS = 500; // wait for the user to stop typing
@@ -198,7 +199,7 @@ function OptionsPanel({ opts, set, reset }) {
       </div>
 
       <Slider label="Messiness" value={opts.variation} min={0} max={1} step={0.05} onChange={(v) => set("variation", v)} format={(v) => `${Math.round(v * 100)}%`} />
-      <Slider label="Text size" value={opts.font_size} min={0.2} max={0.6} step={0.01} onChange={(v) => set("font_size", v)} format={(v) => v.toFixed(2)} />
+      <Slider label="Text size" value={opts.font_size ?? 0.38} min={0.2} max={0.6} step={0.01} onChange={(v) => set("font_size", v)} format={(v) => (opts.font_size === null ? "yours" : v.toFixed(2))} />
       <Slider label="Line spacing" value={opts.line_spacing} min={6} max={14} step={0.5} onChange={(v) => set("line_spacing", v)} format={(v) => `${v} mm`} />
       <Slider label="Left margin" value={opts.margin_left} min={10} max={50} step={1} onChange={(v) => set("margin_left", v)} format={(v) => `${v} mm`} />
 
@@ -214,6 +215,7 @@ function OptionsPanel({ opts, set, reset }) {
         <Toggle label="Use my habits (spacing, slant, wobble)" checked={opts.use_habits} onChange={(v) => set("use_habits", v)} />
         <Toggle label="Add my kind of mistakes (crossed-out words)" checked={opts.mistakes} onChange={(v) => set("mistakes", v)} />
         <Toggle label="AI letter variants" checked={opts.ai_letters} onChange={(v) => set("ai_letters", v)} />
+        <Toggle label="Whole words from my word sheet" checked={opts.real_words} onChange={(v) => set("real_words", v)} />
         <Toggle label="Join letters (cursive, experimental)" checked={opts.joined} onChange={(v) => set("joined", v)} />
       </div>
 

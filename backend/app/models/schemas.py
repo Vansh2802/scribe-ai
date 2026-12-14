@@ -10,8 +10,9 @@ class RenderOptions(BaseModel):
     """How to lay out handwritten text. All fields have sensible defaults."""
     paper: Literal["ruled", "plain", "grid"] = "ruled"
     page_size: Literal["A4"] = "A4"
-    font_size: float = Field(config.DEFAULT_FONT_SIZE, ge=0.15, le=0.8,
-                             description="x-height as a fraction of line spacing")
+    font_size: float | None = Field(None, ge=0.15, le=0.8,
+                                    description="x-height as a fraction of line spacing; "
+                                                "null = as big as you write on ruled paper (from your notes)")
     line_spacing: float = Field(config.DEFAULT_LINE_SPACING_MM, ge=5, le=20, description="mm")
     margin_left: float = Field(config.DEFAULT_MARGIN_LEFT_MM, ge=0, le=80, description="mm")
     margin_right: float = Field(config.DEFAULT_MARGIN_RIGHT_MM, ge=0, le=80, description="mm")
@@ -23,6 +24,8 @@ class RenderOptions(BaseModel):
     mistakes: bool = Field(True, description="Occasionally write a crossed-out typo (rate learned from your pages)")
     ai_letters: bool = Field(True, description="Mix in new letter variants from the trained AI model")
     joined: bool = Field(False, description="Link neighbouring lowercase letters with pen strokes (cursive prototype)")
+    real_words: bool = Field(True, description="Use whole words from your word sheet where possible")
+    look: Literal["clean", "photo"] = Field("clean", description="clean page, or as if photographed with a phone")
 
     @field_validator("ink_color")
     @classmethod
@@ -39,7 +42,7 @@ class GenerateRequest(BaseModel):
     style_id: str
     text: str = Field(..., min_length=1, max_length=config.MAX_TEXT_CHARS)
     options: RenderOptions = RenderOptions()
-    format: Literal["png", "pdf"] = "png"
+    format: Literal["png", "pdf", "jpg"] = "png"
 
 
 class AssignmentText(BaseModel):
@@ -63,6 +66,7 @@ class StyleCreated(BaseModel):
     missing_chars: list[str]
     warnings: list[str]
     habit_report: dict | None = None
+    word_count: int = 0
 
 
 class StyleSummary(BaseModel):
@@ -70,6 +74,7 @@ class StyleSummary(BaseModel):
     name: str
     created_at: str
     glyph_count: int
+    word_count: int = 0
     has_habits: bool = False
     model_status: Literal["none", "training", "ready", "failed"] = "none"
 
@@ -83,18 +88,37 @@ class GlyphInfo(BaseModel):
     baseline_offset: int
 
 
+class WordInfo(BaseModel):
+    word: str
+    variant: int
+    file: str
+    baseline_offset: int
+
+
 class StyleDetail(StyleSummary):
     avg_x_height: float
     avg_glyph_height: float
     missing_chars: list[str]
     warnings: list[str]
     glyphs: list[GlyphInfo]
+    words: list[WordInfo] = []
+    extra_words: list[str] = []
     habits: dict | None = None
     habit_report: dict | None = None
     debug_images: list[str] = []
     model_info: dict | None = None
     model_progress: dict | None = None
     model_error: str | None = None
+
+
+class ExtraSheetRequest(BaseModel):
+    """The assignment text the subject words are picked from."""
+    text: str = Field(..., min_length=1, max_length=config.MAX_TEXT_CHARS)
+
+
+class ExtraSheetInfo(BaseModel):
+    words: list[str] = Field(description="words on the page, most used first")
+    left_out: int = Field(0, description="subject words that didn't fit on the page")
 
 
 class TrainStarted(BaseModel):

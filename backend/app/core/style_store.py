@@ -49,6 +49,16 @@ class StyleProfile:
     # Learned from free handwriting pages (see core/learn.py); None = not learned yet.
     habits: dict | None = None
     habit_report: dict | None = None
+    # Whole words from the word sheet (char = the word), all scaled to
+    # config.WORD_BANK_X_HEIGHT. Empty = no word sheet uploaded.
+    words: list[Glyph] = field(default_factory=list)
+
+    def word_bank(self) -> dict[str, list[Glyph]]:
+        """Lowercase word -> every written copy of it ("The" and "the" share a key)."""
+        out: dict[str, list[Glyph]] = {}
+        for w in self.words:
+            out.setdefault(w.char.lower(), []).append(w)
+        return out
 
     def by_char(self) -> dict[str, list[Glyph]]:
         """Group glyphs by character -> list of variants."""
@@ -102,6 +112,17 @@ def save_style(profile: StyleProfile) -> StyleProfile:
         shutil.rmtree(folder / "glyphs")  # old glyphs are replaced, not mixed
     (folder / "glyphs").mkdir(parents=True, exist_ok=True)
 
+    if (folder / "words").exists():
+        shutil.rmtree(folder / "words")
+    word_meta = []
+    if profile.words:
+        (folder / "words").mkdir()
+        for i, w in enumerate(profile.words):
+            file = f"word_{i:03d}.png"  # numbered: "The" and "the" would clash on Windows
+            w.image.save(folder / "words" / file)
+            word_meta.append({"word": w.char, "variant": w.variant, "file": file,
+                              "baseline_offset": w.baseline_offset})
+
     glyph_meta = []
     for g in profile.glyphs:
         g.image.save(folder / "glyphs" / g.filename)
@@ -121,6 +142,8 @@ def save_style(profile: StyleProfile) -> StyleProfile:
         "missing_chars": profile.missing_chars,
         "warnings": profile.warnings,
         "glyphs": glyph_meta,
+        "word_count": len(profile.words),
+        "words": word_meta,
         "habits": profile.habits,
         "habit_report": profile.habit_report,
         "model_status": old_meta.get("model_status", "none"),
@@ -145,10 +168,14 @@ def load_style(style_id: str) -> StyleProfile:
     for gm in meta["glyphs"]:
         with Image.open(folder / gm["file"]) as im:
             glyphs.append(Glyph(gm["char"], gm["variant"], im.convert("RGBA"), gm["baseline_offset"]))
+    words = []
+    for wm in meta.get("words", []):
+        with Image.open(style_dir(style_id) / "words" / wm["file"]) as im:
+            words.append(Glyph(wm["word"], wm["variant"], im.convert("RGBA"), wm["baseline_offset"]))
     return StyleProfile(name=meta["name"], glyphs=glyphs, missing_chars=meta["missing_chars"],
                         warnings=meta.get("warnings", []), style_id=meta["style_id"],
                         created_at=meta["created_at"], habits=meta.get("habits"),
-                        habit_report=meta.get("habit_report"))
+                        habit_report=meta.get("habit_report"), words=words)
 
 
 def update_meta(style_id: str, **fields) -> dict:
@@ -174,6 +201,7 @@ def list_styles(only: set[str] | None = None) -> list[dict]:
                 m = load_meta(d.name)
                 out.append({"style_id": m["style_id"], "name": m["name"],
                             "created_at": m["created_at"], "glyph_count": m["glyph_count"],
+                            "word_count": m.get("word_count", 0),
                             "has_habits": bool(m.get("habits")),
                             "model_status": m.get("model_status", "none")})
     return sorted(out, key=lambda s: s["created_at"], reverse=True)

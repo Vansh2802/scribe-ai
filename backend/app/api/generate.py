@@ -33,6 +33,13 @@ def _png_bytes(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
+def _jpg_bytes(img: Image.Image) -> bytes:
+    """JPEG: what a phone photo is saved as (and much smaller than PNG)."""
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=config.PHOTO_JPEG_QUALITY)
+    return buf.getvalue()
+
+
 def _build_output(req: GenerateRequest, style: style_store.StyleProfile) -> tuple[bytes, str, str]:
     """Render and encode. Returns (body, media type, filename). Runs in a thread."""
     pages = render_text(req.text, style, req.options, dpi=config.RENDER_DPI)
@@ -40,19 +47,22 @@ def _build_output(req: GenerateRequest, style: style_store.StyleProfile) -> tupl
         buf = io.BytesIO()
         pages[0].save(buf, "PDF", save_all=True, append_images=pages[1:], resolution=config.RENDER_DPI)
         return buf.getvalue(), "application/pdf", "handwriting.pdf"
+    # png / jpg: one image, or a ZIP with one image per page.
+    encode, ext, media = ((_png_bytes, "png", "image/png") if req.format == "png"
+                          else (_jpg_bytes, "jpg", "image/jpeg"))
     if len(pages) == 1:
-        return _png_bytes(pages[0]), "image/png", "handwriting.png"
+        return encode(pages[0]), media, f"handwriting.{ext}"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for i, p in enumerate(pages, 1):
-            z.writestr(f"page_{i}.png", _png_bytes(p))
+            z.writestr(f"page_{i}.{ext}", encode(p))
     return buf.getvalue(), "application/zip", "handwriting.zip"
 
 
 @router.post("/generate", responses={200: {"content": {
-    "image/png": {}, "application/pdf": {}, "application/zip": {}}}})
+    "image/png": {}, "image/jpeg": {}, "application/pdf": {}, "application/zip": {}}}})
 async def generate(req: GenerateRequest, user: dict = Depends(current_user)) -> Response:
-    """Render text. png+1 page -> PNG, png+many pages -> ZIP of PNGs, pdf -> PDF."""
+    """Render text. png/jpg: 1 page -> image, more pages -> ZIP of images. pdf -> PDF."""
     style = await run_in_threadpool(_load_or_404, req.style_id, user)
     body, media, filename = await run_in_threadpool(_build_output, req, style)
     return Response(body, media_type=media,

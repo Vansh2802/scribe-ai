@@ -16,7 +16,7 @@ clarity over cleverness.
 4. `render.py` lays out text on paper using those glyphs and adds jitter so the
    result looks natural.
 
-## Hybrid style (three layers, can be added in any order)
+## Hybrid style (four layers, can be added in any order)
 1. **Habits from free pages** (`core/learn.py`): any PDF/photo of the user's normal
    writing. Ink mask: divide the photo by its own paper colour (a morphological
    closing), which removes shadows and warm light. Ink is then whatever is clearly
@@ -25,15 +25,38 @@ clarity over cleverness.
    dilation, line grouping, and robust medians of slant (deslant search),
    word/letter gap, size variation (each word against its own line), baseline
    wobble, line tilt (long lines only, minus each page's own lean), cross-out
-   rate, and pen colour (snapped to blue/black/red/green, because photos wash
-   colours out). No OCR: only geometry. Debug overlays are saved per style.
+   rate, pen colour (snapped to blue/black/red/green, because photos wash
+   colours out), size on ruled paper (x-height / rule gap) and how often an
+   empty ruled line is left (between points). No OCR: only geometry. Debug overlays are saved per style.
    Tested on real WhatsApp photos of ruled notebook pages.
 2. **Letter shapes from the template** (as above).
-3. **AI letter model** (`core/glyph_model.py`): a conditional VAE (PyTorch, CPU)
+3. **Whole words from the word sheet** (`charset.WORDS`, `get_word_layout()`):
+   ~95 common words (the 20 most frequent 3 times each) on 3 extra pages. Same
+   frame as the template; word pages are numbered after the letter pages
+   (page codes 4..6), so the uploads can be mixed in any order. Each box holds a
+   word instead of a letter (`segment.py` reuses `extract_glyph`). All words are
+   scaled by ONE factor so their median x-height is `WORD_BANK_X_HEIGHT`.
+   `render.py` pastes a word from the sheet whole (capital must match; all-caps
+   and words with digits are always built from letters) and sizes it to the
+   letters' real x-height; other words are built letter by letter.
+   **Assignment word page** (optional, per assignment): `assignment.subject_words()`
+   picks the assignment's own long words used at least twice and not on the
+   word sheet (most letters saved first); `charset.get_extra_layout()` puts
+   them on ONE page with the last page code (7). The list is stored in the
+   style's meta.json (`extra_words`), because the segmenter needs it to know
+   which word is in which box, so the filled page must go back to the same
+   style before another one is made. An uploaded word replaces only the old
+   copies of that same word, so these add to the word sheet. A local
+   handwriting reader (TrOCR) to cut words out of the notes was tried and dropped:
+   on phone photos of cursive it confidently misread words (docker -> "decline").
+4. **AI letter model** (`core/glyph_model.py`): a conditional VAE (PyTorch, CPU)
    trained on the template glyphs with augmentation. It generates new variants
    from a real sample's latent code plus noise. Training runs in a background
    thread (`POST /styles/{id}/train`); progress is stored in meta.json.
-- `render.py` applies the habits as ratios of x-height. Slant is applied as
+- `render.py` applies the habits as ratios of x-height. Every copy of a letter is
+  bent slightly (smooth random warp), made a bit wider/narrower and lighter/darker,
+  so no two letters are identical. `font_size=None` means "as big as you write
+  on ruled paper". Template glyphs get the snapped pen colour (lamp light removed). Slant is applied as
   (learned − template slant) so letters aren't leaned twice. Mistakes are typos
   struck through at the learned rate, capped by `MISTAKE_RATE_CAP`.
 - Limits to be honest about: real joined cursive is not reproduced. Letters are
@@ -46,10 +69,12 @@ clarity over cleverness.
   Secrets and the MongoDB address come from env vars (`WRITELIKE_SECRET`,
   `WRITELIKE_MONGO_URL`, `WRITELIKE_DB`, `WRITELIKE_COOKIE_SECURE`).
 - `backend/app/core/`
-  - `charset.py`: the character set, Windows-safe names, and `get_layout()`. The
-    template and the segmenter both use this layout.
-  - `template.py`: the PDF (ReportLab) and the same page as a Pillow image.
-  - `segment.py`: turns a scan into a `StyleProfile`.
+  - `charset.py`: the character set, Windows-safe names, `get_layout()`, and the
+    word list with `get_word_layout()`. The template and the segmenter both use
+    these layouts.
+  - `template.py`: the letter template and the word sheet as PDFs (ReportLab),
+    and any page as a Pillow image.
+  - `segment.py`: turns scans (letter and/or word pages) into a `StyleProfile`.
   - `style_store.py`: the `Glyph`/`StyleProfile` dataclasses and disk I/O under
     `storage/styles/<id>/`.
   - `paper.py`: ruled, plain and grid backgrounds.
@@ -61,6 +86,8 @@ clarity over cleverness.
     (short line or bigger gap = paragraph end). No OCR, so photos of typed pages
     are refused with a message.
   - `glyph_model.py`: the CVAE letter model (training and generation).
+  - `photo.py`: the "phone photo" look (`look="photo"`): page on a desk,
+    slight perspective, uneven light, colour cast, paper texture, noise, JPEG.
   - `joins.py`: joined writing, a CPU prototype that uses geometry only. It finds
     each lowercase letter's exit point (right edge) and entry point (left edge)
     inside the x-height band, then draws a quadratic Bezier pen stroke between
@@ -72,6 +99,7 @@ clarity over cleverness.
     and the model stay on disk.
   - `security.py`: bcrypt password hashing and JWT create/read.
 - `backend/app/api/`: the routers (`auth`, `templates`, `styles`, `generate`, `convert`).
+  `styles` also has `POST/GET /styles/{id}/extra-sheet` (the assignment word page).
   `convert` has `POST /convert/extract`; `generate` also has `POST /generate/pages`
   (every page as a small JPEG, for the Convert preview).
   `auth.current_user` is the dependency every style/generate endpoint uses. It
@@ -102,7 +130,7 @@ clarity over cleverness.
 MongoDB must be running locally (Windows service `MongoDB`, port 27017).
 ```
 py -3.11 -m venv .venv ; .\.venv\Scripts\Activate.ps1 ; pip install -r requirements.txt
-python scripts\make_template.py
+python scripts\make_template.py      # letter template + word sheet
 python scripts\make_fake_scan.py
 python scripts\process_scan.py <scans...> --name test --debug
 python scripts\render_text.py --style <id> --text "..." --out storage\outputs\

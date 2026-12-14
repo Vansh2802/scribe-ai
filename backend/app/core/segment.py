@@ -6,7 +6,10 @@ Pipeline per image:
   2. find the 4 black corner markers
   3. perspective-warp to a canonical 300 DPI page (so charset layout mm -> px)
   4. read the page-code squares to know which template page this is
-  5. for every box: crop, find ink, build an RGBA glyph with soft alpha
+     (letter pages come first, then the word-sheet pages, then the
+     assignment word page)
+  5. for every box: crop, find ink, build an RGBA glyph with soft alpha.
+     On a word page each box holds a whole word instead of one letter.
 """
 from __future__ import annotations
 
@@ -19,8 +22,10 @@ import numpy as np
 from PIL import Image
 
 from app import config
-from app.core.charset import CHARSET, BoxSpec, get_layout, mm_to_px, num_pages
+from app.core.charset import (CHARSET, BoxSpec, extra_page, get_extra_layout, get_layout, get_word_layout,
+                              is_word_page, mm_to_px)
 from app.core.images import load_pages
+from app.core.learn import core_band, snap_pen
 from app.core.style_store import Glyph, StyleProfile
 
 log = logging.getLogger(__name__)
@@ -129,7 +134,7 @@ def read_page_code(page_img: np.ndarray) -> int | None:
         if gray[y0:y1, x0:x1].mean() < 110:  # mostly dark = filled
             value |= 1 << bit
     page = value - 1
-    return page if 0 <= page < num_pages() else None
+    return page if 0 <= page <= extra_page() else None
 
 
 @dataclass
@@ -172,11 +177,14 @@ def extract_glyph(page_img: np.ndarray, box: BoxSpec) -> BoxResult:
     near = cv2.dilate(keep, np.ones((3, 3), np.uint8), iterations=2)
     alpha = alpha * near
 
-    # Pen colour = median colour of the solid ink pixels (kept from the scan).
+    # Pen colour = median colour of the solid ink pixels. Each channel is
+    # divided by the paper's own colour first, so a warm lamp or a shadow
+    # doesn't tint the ink (white paper -> 255 in every channel).
     core = (keep == 1) & (darkness > 0.6 * ink_level)
     if not core.any():
         core = keep == 1
-    b_, g_, r_ = (int(np.median(crop[:, :, i][core])) for i in range(3))
+    paper_bgr = np.percentile(crop.reshape(-1, 3), 90, axis=0).clip(1, None)
+    b_, g_, r_ = (int(min(255, np.median(crop[:, :, i][core]) * 255 / paper_bgr[i])) for i in range(3))
 
     # Trim to ink bounding box (+ small pad).
     ys, xs = np.nonzero(keep)
@@ -210,13 +218,16 @@ def _draw_debug(page_img: np.ndarray, boxes: list[BoxSpec], found: set[tuple[str
 
 
 def process_scan(images: list[Path | bytes], name: str = "My handwriting",
-                 debug_dir: Path | None = None) -> StyleProfile:
+                 debug_dir: Path | None = None, extra_words: list[str] | None = None) -> StyleProfile:
     """Turn 1..N scanned template pages into a StyleProfile (not yet saved).
 
+    `extra_words` is the word list of the assignment word page the user last
+    downloaded (stored with the style); without it that page is skipped.
     Raises MarkerNotFoundError / ValueError with a user-friendly message.
     """
-    boxes, _ = get_layout()
+    boxes = get_layout()[0] + get_word_layout()[0] + get_extra_layout(extra_words or [])[0]
     glyphs: list[Glyph] = []
+    words: list[Glyph] = []
     warnings: list[str] = []
     seen_pages: set[int] = set()
 
@@ -238,6 +249,10 @@ def process_scan(images: list[Path | bytes], name: str = "My handwriting",
         if page is None:
             page = i
             warnings.append(f"{label}: page number squares unreadable, assuming page {i + 1}.")
+        if page == extra_page() and not extra_words:
+            warnings.append(f"{label}: this is an assignment word page, but this style has none waiting. "
+                            "Make the page from the Convert tab with the same style, then upload it.")
+            continue
         if page in seen_pages:
             warnings.append(f"{label}: page {page + 1} uploaded twice; using both.")
         seen_pages.add(page)
@@ -247,7 +262,7 @@ def process_scan(images: list[Path | bytes], name: str = "My handwriting",
         for b in (b for b in boxes if b.page == page):
             res = extract_glyph(page_img, b)
             if res.glyph:
-                glyphs.append(res.glyph)
+                (words if is_word_page(page) else glyphs).append(res.glyph)
                 found.add((b.char, b.variant))
             if res.touched_border:
                 warnings.append(f"Box {b.variant + 1} for '{b.char}' touched the border.")
@@ -258,6 +273,44 @@ def process_scan(images: list[Path | bytes], name: str = "My handwriting",
             cv2.imwrite(str(out), _draw_debug(page_img, [b for b in boxes if b.page == page], found))
             log.info("Debug image written: %s", out)
 
+    if glyphs or words:
+        _set_pen_colour(glyphs + words)
     have = {g.char for g in glyphs}
-    missing = [c for c in CHARSET if c not in have]
-    return StyleProfile(name=name, glyphs=glyphs, missing_chars=missing, warnings=warnings)
+    missing = [c for c in CHARSET if c not in have] if glyphs else []
+    return StyleProfile(name=name, glyphs=glyphs, missing_chars=missing, warnings=warnings,
+                        words=normalise_words(words))
+
+
+def normalise_words(words: list[Glyph]) -> list[Glyph]:
+    """Scale the words so their typical x-height is config.WORD_BANK_X_HEIGHT px.
+
+    The x-height of a word is the dense middle band of its ink (as for notes).
+    One factor for ALL words, from the median: measuring short words like
+    "The" or "it" one by one is unreliable, and the small size differences
+    between words are real and worth keeping.
+    """
+    if not words:
+        return []
+    bands = [core_band((np.asarray(w.image)[..., 3] > 128).astype(np.uint8))[0] for w in words]
+    median = float(np.median([b for b in bands if b > 0] or [config.WORD_BANK_X_HEIGHT]))
+    k = config.WORD_BANK_X_HEIGHT / median
+    out = []
+    for w in words:
+        size = (max(1, round(w.image.width * k)), max(1, round(w.image.height * k)))
+        out.append(Glyph(w.char, w.variant, w.image.resize(size, Image.LANCZOS), round(w.baseline_offset * k)))
+    return out
+
+
+def _set_pen_colour(glyphs: list[Glyph]) -> None:
+    """Give every glyph the colour of the real pen.
+
+    Photos make ink look paler and greyer than it is, so the typical measured
+    colour is snapped to the nearest common pen (same rule as for notes).
+    """
+    cols = np.array([np.asarray(g.image)[..., :3].reshape(-1, 3)[0] for g in glyphs])
+    r, g, b = (int(np.median(cols[:, i])) for i in range(3))
+    _, (pr, pg, pb) = snap_pen((r, g, b))
+    for gl in glyphs:
+        rgba = np.asarray(gl.image).copy()
+        rgba[..., 0], rgba[..., 1], rgba[..., 2] = pr, pg, pb
+        gl.image = Image.fromarray(rgba, "RGBA")

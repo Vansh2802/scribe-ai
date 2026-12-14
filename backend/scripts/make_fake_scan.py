@@ -17,7 +17,8 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 from app import config  # noqa: E402
-from app.core.charset import get_layout, mm_to_px, num_pages  # noqa: E402
+from app.core.charset import (extra_page, get_extra_layout, get_layout, get_word_layout,  # noqa: E402
+                              is_word_page, mm_to_px, num_pages, num_word_pages)
 from app.core.template import render_template_page  # noqa: E402
 
 PEN_RGB = (25, 40, 140)  # blue ballpoint
@@ -33,17 +34,22 @@ def _font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def fill_page(page: int, rng: random.Random, skip: set[str] = frozenset()) -> Image.Image:
-    """Template page with characters written on the baseline of each box."""
+def fill_page(page: int, rng: random.Random, skip: set[str] = frozenset(),
+              extra_words: list[str] | None = None) -> Image.Image:
+    """Template page with characters (or whole words) written on the baseline of each box."""
     dpi = config.SCAN_DPI
-    img = render_template_page(page, dpi)
+    img = render_template_page(page, dpi, extra_words)
     d = ImageDraw.Draw(img)
     px = lambda v: mm_to_px(v, dpi)  # noqa: E731
-    boxes, _ = get_layout()
+    words = is_word_page(page)
+    if page == extra_page():
+        boxes = get_extra_layout(extra_words or [])[0]
+    else:
+        boxes = get_word_layout()[0] if words else get_layout()[0]
     for b in boxes:
         if b.page != page or b.char in skip:
             continue
-        font = _font(int(px(8.5) * rng.uniform(0.92, 1.08)))
+        font = _font(int(px(5.5 if words else 8.5) * rng.uniform(0.92, 1.08)))
         x = px(b.x_mm + b.w_mm / 2) + rng.uniform(-8, 8)
         y = px(b.baseline_y_mm) + rng.uniform(-4, 4)
         d.text((x, y), b.char, fill=PEN_RGB, font=font, anchor="ms")  # middle-baseline
@@ -76,13 +82,20 @@ def photo_effects(img: Image.Image, rng: random.Random) -> np.ndarray:
     return out
 
 
-def make_fake_scans(out_dir: Path, seed: int = 42, skip: set[str] = frozenset()) -> list[Path]:
-    """Write one fake photo per template page; returns the file paths."""
+def make_fake_scans(out_dir: Path, seed: int = 42, skip: set[str] = frozenset(),
+                    word_pages: bool = False, extra_words: list[str] | None = None) -> list[Path]:
+    """Write one fake photo per template page (letters, the word sheet when
+    `word_pages`, or only the assignment word page when `extra_words`);
+    returns the file paths."""
     rng = random.Random(seed)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = []
-    for page in range(num_pages()):
-        photo = photo_effects(fill_page(page, rng, skip), rng)
+    first = num_pages() if word_pages else 0
+    count = num_word_pages() if word_pages else num_pages()
+    if extra_words:
+        first, count = extra_page(), 1
+    for page in range(first, first + count):
+        photo = photo_effects(fill_page(page, rng, skip, extra_words), rng)
         p = out_dir / f"fake_scan_page{page + 1}.png"
         cv2.imwrite(str(p), photo)
         paths.append(p)

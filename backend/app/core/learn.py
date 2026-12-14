@@ -11,6 +11,8 @@ headers). We don't try to read the words. We only measure geometry:
     size variation    how much word size changes
     baseline wobble   how far words sit above/below the line they belong to
     line tilt         how much whole lines tilt up/down
+    size on rule      how big you write compared with the ruled lines
+    blank lines       how often you leave an empty ruled line (e.g. between points)
     cross-out rate    how often a word is scribbled out
     ink colour        median colour of your pen
 
@@ -44,6 +46,8 @@ HABIT_LIMITS: dict[str, tuple[float, float]] = {
     "baseline_wobble": (0.0, 0.35),
     "line_tilt_deg": (0.0, 3.0),
     "crossout_rate": (0.0, 0.15),
+    "size_on_rule": (0.2, 0.6),
+    "blank_line_rate": (0.0, 0.6),
 }
 
 
@@ -107,6 +111,32 @@ def _straight_lines(mask: np.ndarray) -> np.ndarray:
     vert = cv2.morphologyEx(cv2.dilate(mask, np.ones((1, tol), np.uint8)), cv2.MORPH_OPEN,
                             np.ones((int(h * config.RULE_MIN_LEN_FRAC), 1), np.uint8))
     return (horiz | vert) & mask
+
+
+def rule_gap(norm: np.ndarray) -> float | None:
+    """Distance in px between the printed lines of a ruled page, or None.
+
+    Ruled lines are faint, so a low darkness threshold is used, then only long
+    horizontal runs are kept. Each line is a band of rows; the typical gap is
+    the median distance between neighbouring bands.
+    """
+    h, w = norm.shape[:2]
+    dark = (255 - cv2.cvtColor(norm, cv2.COLOR_BGR2GRAY) > config.RULE_FAINT_DARKNESS).astype(np.uint8)
+    long_len = int(w * config.RULE_LEN_FRAC)
+    horiz = cv2.morphologyEx(cv2.dilate(dark, np.ones((3, 1), np.uint8)), cv2.MORPH_OPEN,
+                             np.ones((1, long_len), np.uint8))
+    rows = np.nonzero(horiz.sum(axis=1) > long_len)[0]
+    if len(rows) == 0:
+        return None
+    centres, start = [], rows[0]
+    for prev, r in zip(rows, rows[1:]):
+        if r - prev > 2:  # a new band starts
+            centres.append((start + prev) / 2)
+            start = r
+    centres.append((start + rows[-1]) / 2)
+    if len(centres) < config.RULE_MIN_LINES:
+        return None
+    return float(np.median(np.diff(centres)))
 
 
 def ink_mask(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -183,7 +213,7 @@ def is_crossed_out(word: "Word", med_density: float, med_xh: float) -> bool:
 # ---------------------------------------------------------------------------
 # Step 2 + 3: words and lines
 # ---------------------------------------------------------------------------
-def _core_band(word_mask: np.ndarray) -> tuple[float, float]:
+def core_band(word_mask: np.ndarray) -> tuple[float, float]:
     """Height and bottom of the dense middle band of a word (x-height zone).
 
     Rows with at least half the peak ink count belong to the band.
@@ -222,11 +252,20 @@ def find_words(mask: np.ndarray) -> tuple[list[Word], float]:
             continue
         if h < config.FLAT_BLOB_MAX_H * letter_h and w > 2 * letter_h:  # leftover bit of a ruled line
             continue
-        xh, base = _core_band(ink)
+        xh, base = core_band(ink)
         if xh < 3:
             continue
         words.append(Word(int(x), int(y), int(w), int(h), xh, y + base, ink_px / (w * h), ink.astype(np.uint8)))
     return words, letter_h
+
+
+def _line_steps(lines: list[list[Word]], gap: float) -> tuple[int, int]:
+    """On a ruled page: how many new lines went on the very next rule, and how
+    many skipped one rule. Each text line (2+ words) is snapped to the rule it
+    sits on; bigger jumps (headings, half-empty pages) are not counted."""
+    rows = sorted({int(round(np.median([w.baseline for w in ln]) / gap)) for ln in lines if len(ln) >= 2})
+    d = np.diff(rows)
+    return int((d == 1).sum()), int((d == 2).sum())
 
 
 def group_lines(words: list[Word], x_height: float) -> list[list[Word]]:
@@ -313,6 +352,8 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
     all_words: list[Word] = []
     all_lines: list[list[Word]] = []
     page_of_line: list[int] = []  # which page each line came from
+    size_on_rule: list[float] = []  # x-height / ruled-line gap, per ruled page
+    steps = [0, 0]  # new lines written on the next rule / after skipping one rule
     ink_pixels: list[np.ndarray] = []
     debug: list[np.ndarray] = []
     notes: list[str] = []
@@ -333,6 +374,12 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
         all_lines += lines
         page_of_line += [idx] * len(lines)
         ink_pixels.append(norm[pen_colour_mask(norm, mask)])
+        gap = rule_gap(norm)
+        if gap:  # how big you write compared with the ruled lines of this page
+            size_on_rule.append(xh / gap)
+            next_, skip = _line_steps(lines, gap)
+            steps[0] += next_
+            steps[1] += skip
 
         dbg = img.copy()
         for line in lines:
@@ -397,6 +444,10 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
         h["size_variation"] = _clamp("size_variation", float((q3 - q1) / 1.35))
     crossed = sum(w.crossed for w in all_words)
     h["crossout_rate"] = _clamp("crossout_rate", crossed / len(all_words))
+    if size_on_rule:
+        h["size_on_rule"] = _clamp("size_on_rule", float(np.median(size_on_rule)))
+    if sum(steps) >= config.MIN_WORDS_FOR_STATS:
+        h["blank_line_rate"] = _clamp("blank_line_rate", steps[1] / sum(steps))
 
     ink = np.concatenate(ink_pixels) if ink_pixels else np.empty((0, 3))
     b, g, r = (int(np.median(ink[:, i])) for i in range(3)) if len(ink) else config.DEFAULT_INK_RGB[::-1]

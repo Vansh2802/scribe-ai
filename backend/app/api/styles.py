@@ -3,7 +3,10 @@
 A style can be built in any order:
   * POST /styles                  template scans  -> new style with letter shapes
   * POST /styles/samples          free pages      -> new style with learned habits
-  * POST /styles/{id}/template    add/replace letter shapes of an existing style
+  * POST /styles/{id}/template    add/replace letter shapes and/or whole words
+                                  (letter template and word sheet pages, any mix)
+  * POST /styles/{id}/extra-sheet pick an assignment's subject words for one
+                                  extra page; GET downloads that page as PDF
   * POST /styles/{id}/samples     (re)learn habits for an existing style
   * POST /styles/{id}/train       train the AI letter model (runs in background)
 
@@ -16,15 +19,19 @@ import threading
 import cv2
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from app import config
 from app.api.auth import current_user
 from app.core import db, glyph_model, style_store
+from app.core.assignment import subject_words
+from app.core.charset import fit_extra_words
 from app.core.images import load_pages
 from app.core.learn import learn_habits
 from app.core.segment import MarkerNotFoundError, process_scan
-from app.models.schemas import StyleCreated, StyleDetail, StyleSummary, TrainStarted
+from app.core.template import build_extra_sheet_pdf
+from app.models.schemas import (ExtraSheetInfo, ExtraSheetRequest, StyleCreated, StyleDetail, StyleSummary,
+                                TrainStarted)
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -70,14 +77,15 @@ async def _read_uploads(files: list[UploadFile], max_files: int) -> list[bytes]:
     return out
 
 
-def _segment(images: list[bytes], name: str) -> style_store.StyleProfile:
+def _segment(images: list[bytes], name: str, extra_words: list[str] | None = None) -> style_store.StyleProfile:
     """Run template segmentation, turning its errors into HTTP 400s."""
     try:
-        profile = process_scan(images, name)
+        profile = process_scan(images, name, extra_words=extra_words)
     except (MarkerNotFoundError, ValueError) as e:
         raise HTTPException(400, str(e))
-    if not profile.glyphs:
-        raise HTTPException(400, "No handwriting found in the boxes. Did you upload a filled-in template?")
+    if not profile.glyphs and not profile.words:
+        raise HTTPException(400, "No handwriting found in the boxes. Did you upload a filled-in template "
+                                 "or word sheet?")
     return profile
 
 
@@ -102,17 +110,17 @@ def _created(profile: style_store.StyleProfile) -> StyleCreated:
     """Response body for a style that was just created or updated."""
     return StyleCreated(style_id=profile.style_id, name=profile.name, glyph_count=len(profile.glyphs),
                         missing_chars=profile.missing_chars, warnings=profile.warnings,
-                        habit_report=profile.habit_report)
+                        habit_report=profile.habit_report, word_count=len(profile.words))
 
 
 # ---------------------------------------------------------------------------
 # create / update
 # ---------------------------------------------------------------------------
 @router.post("/styles", response_model=StyleCreated, status_code=201)
-async def create_style(files: list[UploadFile] = File(..., description="1-3 template scans (JPG/PNG/PDF)"),
+async def create_style(files: list[UploadFile] = File(..., description="template / word sheet scans (JPG/PNG/PDF)"),
                        name: str = Form(..., min_length=1, max_length=100),
                        user: dict = Depends(current_user)) -> StyleCreated:
-    """Upload filled-in template pages; segments them and saves a new style."""
+    """Upload filled-in template and/or word sheet pages; segments them and saves a new style."""
     images = await _read_uploads(files, config.MAX_UPLOAD_FILES)
     profile = await run_in_threadpool(_segment, images, name)
     profile = await run_in_threadpool(style_store.save_style, profile)
@@ -153,19 +161,53 @@ async def add_samples(style_id: str,
 
 @router.post("/styles/{style_id}/template", response_model=StyleCreated)
 async def add_template(style_id: str,
-                       files: list[UploadFile] = File(..., description="1-3 template scans"),
+                       files: list[UploadFile] = File(..., description="template / word sheet scans"),
                        user: dict = Depends(current_user)) -> StyleCreated:
-    """Add (or replace) the letter shapes of an existing style; learned habits are kept."""
+    """Add (or replace) the letter shapes and/or whole words of an existing style.
+
+    Only what was uploaded is replaced: word pages alone keep the letters,
+    letter pages alone keep the words, and an uploaded word replaces only the
+    old copies of that same word (so the assignment word page adds to the word
+    sheet). Learned habits are kept.
+    """
     meta = await run_in_threadpool(_meta_or_404, style_id, user)
     images = await _read_uploads(files, config.MAX_UPLOAD_FILES)
-    new = await run_in_threadpool(_segment, images, meta["name"])
+    new = await run_in_threadpool(_segment, images, meta["name"], meta.get("extra_words"))
     profile = await run_in_threadpool(style_store.load_style, style_id)
-    profile.glyphs, profile.missing_chars, profile.warnings = new.glyphs, new.missing_chars, new.warnings
+    if new.words:
+        replaced = {w.char for w in new.words}
+        profile.words = [w for w in profile.words if w.char not in replaced] + new.words
+    if new.glyphs:
+        profile.glyphs, profile.missing_chars, profile.warnings = new.glyphs, new.missing_chars, new.warnings
     profile = await run_in_threadpool(style_store.save_style, profile)
-    # New letters make an old AI model out of date.
-    style_store.model_path(style_id).unlink(missing_ok=True)
-    style_store.update_meta(style_id, model_status="none", model_info=None, model_progress=None)
+    if new.glyphs:  # new letters make an old AI model out of date
+        style_store.model_path(style_id).unlink(missing_ok=True)
+        style_store.update_meta(style_id, model_status="none", model_info=None, model_progress=None)
     return _created(profile)
+
+
+@router.post("/styles/{style_id}/extra-sheet", response_model=ExtraSheetInfo)
+def make_extra_sheet(style_id: str, body: ExtraSheetRequest, user: dict = Depends(current_user)) -> ExtraSheetInfo:
+    """Pick the assignment's subject words for one extra page and remember them
+    with the style, so the filled-in page can be read back later."""
+    _meta_or_404(style_id, user)
+    found = subject_words(body.text)
+    words = fit_extra_words(found)
+    if not words:
+        raise HTTPException(400, "This assignment has no long words used more than once that aren't on the "
+                                 "word sheet already, so an extra page wouldn't help.")
+    style_store.update_meta(style_id, extra_words=words)
+    return ExtraSheetInfo(words=words, left_out=len(found) - len(words))
+
+
+@router.get("/styles/{style_id}/extra-sheet")
+def get_extra_sheet(style_id: str, user: dict = Depends(current_user)) -> Response:
+    """Download the assignment word page made last for this style."""
+    meta = _meta_or_404(style_id, user)
+    if not meta.get("extra_words"):
+        raise HTTPException(404, "No assignment word page yet: make one from the Convert tab first.")
+    return Response(build_extra_sheet_pdf(meta["extra_words"]), media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="writelike_assignment_words.pdf"'})
 
 
 # ---------------------------------------------------------------------------
@@ -239,6 +281,15 @@ def get_glyph(style_id: str, file: str, user: dict = Depends(current_user)) -> F
     if file not in {g["file"] for g in meta["glyphs"]}:  # also blocks path tricks like ../
         raise HTTPException(404, f"Glyph '{file}' not found in style '{style_id}'")
     return FileResponse(style_store.style_dir(style_id) / "glyphs" / file, media_type="image/png")
+
+
+@router.get("/styles/{style_id}/words/{file}", response_class=FileResponse)
+def get_word(style_id: str, file: str, user: dict = Depends(current_user)) -> FileResponse:
+    """Serve one whole-word PNG from the word sheet (for previews)."""
+    meta = _meta_or_404(style_id, user)
+    if file not in {w["file"] for w in meta.get("words", [])}:  # also blocks path tricks like ../
+        raise HTTPException(404, f"Word '{file}' not found in style '{style_id}'")
+    return FileResponse(style_store.style_dir(style_id) / "words" / file, media_type="image/png")
 
 
 @router.get("/styles/{style_id}/debug/{file}", response_class=FileResponse)

@@ -19,6 +19,7 @@ import random
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image, ImageFont
 
@@ -136,6 +137,28 @@ class GlyphSource:
         return g, extra
 
 
+def _hand_variation(img: Image.Image, rng: random.Random, v: float) -> Image.Image:
+    """Make this copy of a letter slightly different from every other copy.
+
+    1. A smooth random bend: a few random shifts on a coarse grid, blown up to
+       the image size (so neighbouring pixels move together), then applied
+       with cv2.remap.
+    2. Pen pressure: the whole letter a little lighter or darker.
+    """
+    a = np.asarray(img).astype(np.float32)
+    h, w = a.shape[:2]
+    amp = config.WARP_AMPLITUDE * h * v
+    if amp >= 0.3 and h > 4 and w > 4:
+        nprng = np.random.default_rng(rng.randrange(2**32))
+        g = config.WARP_GRID
+        dx = cv2.resize(nprng.uniform(-amp, amp, (g, g)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+        dy = cv2.resize(nprng.uniform(-amp, amp, (g, g)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+        xs, ys = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        a = cv2.remap(a, xs + dx, ys + dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    a[..., 3] *= rng.uniform(1 - (1 - config.INK_PRESSURE_MIN) * v, 1.0)
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8), "RGBA")
+
+
 def _prepare(glyph: Glyph, scale: float, rng: random.Random, v: float,
              ink: tuple[int, int, int] | None, letter_gap: float, slant_deg: float = 0.0) -> Placed:
     """Scale/slant/rotate/recolour one glyph with jitter.
@@ -144,8 +167,9 @@ def _prepare(glyph: Glyph, scale: float, rng: random.Random, v: float,
     keeps the letter's foot in the same place after slanting/rotating.
     """
     s = scale * (1 + rng.uniform(-1, 1) * config.SIZE_JITTER * v)
-    w, h = max(1, round(glyph.image.width * s)), max(1, round(glyph.image.height * s))
-    img = glyph.image.resize((w, h), Image.LANCZOS)
+    sx = s * (1 + rng.uniform(-1, 1) * config.WIDTH_JITTER * v)  # a bit narrower or wider
+    w, h = max(1, round(glyph.image.width * sx)), max(1, round(glyph.image.height * s))
+    img = _hand_variation(glyph.image.resize((w, h), Image.LANCZOS), rng, v)
     baseline = glyph.baseline_offset * s
     if ink is not None:  # keep alpha, replace colour
         solid = Image.new("RGBA", img.size, (*ink, 0))
@@ -245,6 +269,17 @@ def _strike(page: Image.Image, x0: float, x1: float, y_mid: float, height: float
         d.line(pts, fill=(*colour, 255), width=width, joint="curve")
 
 
+def _bank_word(bank: dict[str, list[Glyph]] | None, word: str, rng: random.Random) -> Glyph | None:
+    """A real copy of `word` from the user's notes, or None.
+
+    The capital letter must match too ("The" is not "the"), and words in
+    capitals or with digits are always built letter by letter."""
+    if not bank or not word.isalpha() or (len(word) > 1 and word.isupper()):
+        return None
+    copies = [g for g in bank.get(word.lower(), []) if g.char[:1].isupper() == word[:1].isupper()]
+    return rng.choice(copies) if copies else None
+
+
 def render_text(text: str, style: StyleProfile, options: RenderOptions | None = None,
                 dpi: int = config.RENDER_DPI) -> list[Image.Image]:
     """Lay out `text` in the given handwriting style. Returns RGB page images.
@@ -253,6 +288,8 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
       * letter SHAPES come from the template glyphs (+ AI-generated variants)
       * HABITS (spacing, slant, size changes, wobble, crossed-out words) come
         from the free handwriting pages, if the style has learned them.
+      * WORDS from the word sheet: a word the user wrote there is pasted in
+        whole, exactly as they wrote it, instead of being built letter by letter.
     """
     o = options or RenderOptions()
     rng = random.Random(o.seed)
@@ -264,9 +301,15 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
     habits = {**config.DEFAULT_HABITS, **(style.habits or {})} if learned else dict(config.DEFAULT_HABITS)
     generator = _load_generator(style) if o.ai_letters else None
     src = GlyphSource(style, generator)
+    word_bank = style.word_bank() if o.real_words else {}
 
-    target_xh = o.font_size * mm(o.line_spacing)
+    # Text size: chosen by the user, or how big YOU write between ruled lines.
+    font_size = o.font_size if o.font_size is not None else habits["size_on_rule"]
+    target_xh = font_size * mm(o.line_spacing)
     scale = target_xh / max(src.x_height, 1.0)
+    # Real x-height of the placed letters: a glyph's baseline_offset includes
+    # the small padding kept above it. Whole words are sized to match this.
+    letter_xh = (src.x_height - config.GLYPH_PAD_PX) * scale if style.glyphs else target_xh
     rel = target_xh / mm(config.DEFAULT_FONT_SIZE * config.DEFAULT_LINE_SPACING_MM)  # spacing scales with size
     ink = _hex_to_rgb(o.ink_color) if o.ink_color else None
     strike_colour = ink or src.ink
@@ -326,7 +369,16 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
 
     def build_word(word: str) -> list[Placed]:
         # One size factor per word: some words come out a bit bigger/smaller.
-        word_scale = scale * max(0.7, 1 + rng.gauss(0, habits["size_variation"]) * v) if learned else scale
+        size = max(0.7, 1 + rng.gauss(0, habits["size_variation"]) * v) if learned else 1.0
+        word_scale = scale * size
+        core = word.strip(config.WORD_BANK_STRIP)
+        real = _bank_word(word_bank, core, rng) if core else None
+        if real is not None:  # the user wrote this very word in their notes
+            head, tail = word.split(core, 1)
+            bank_scale = letter_xh / config.WORD_BANK_X_HEIGHT * size
+            placed = _prepare(real, bank_scale, rng, v, ink or src.ink, letter_gap_px)  # already slanted by hand
+            placed.char = ""  # never joined to its neighbours
+            return build_word(head) + [placed] + build_word(tail) if (head or tail) else [placed]
         out = []
         for i, ch in enumerate(word):
             g, extra = src.get(ch, rng)
@@ -361,7 +413,7 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
             pos = (int(round(x + g.dx)), int(round(top)))
             page.alpha_composite(img, pos)
             if o.joined:
-                prev = join_to_previous(g, pos, prev, opacity)
+                prev = join_to_previous(g, pos, prev, opacity) if g.char else None
             x += g.advance
         return x_start, x
 
@@ -384,9 +436,14 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
     start_line()
     text = text.replace("\r\n", "\n").replace("\t", "    ")
 
-    for p_i, paragraph in enumerate(text.split("\n")):
+    # Your habit of leaving an empty line between points (learned from your notes).
+    blank_between = learned and habits["blank_line_rate"] >= config.BLANK_LINE_HABIT_MIN
+    paragraphs = text.split("\n")
+    for p_i, paragraph in enumerate(paragraphs):
         if p_i > 0:
             new_line()
+            if blank_between and paragraph.strip() and paragraphs[p_i - 1].strip() and line_idx > 0:
+                new_line()
         for word in paragraph.split(" "):
             if word == "":  # multiple spaces -> extra gap
                 x += word_gap_px
@@ -403,7 +460,11 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
             x += word_gap()
 
     pages.append(page)
-    return [p.convert("RGB") for p in pages]
+    pages = [p.convert("RGB") for p in pages]
+    if o.look == "photo":  # each page looks like its own phone photo
+        from app.core.photo import as_phone_photo
+        pages = [as_phone_photo(p, rng) for p in pages]
+    return pages
 
 
 def save_png(pages: list[Image.Image], out_dir: Path, stem: str = "page") -> list[Path]:

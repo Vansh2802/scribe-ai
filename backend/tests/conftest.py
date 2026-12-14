@@ -30,6 +30,7 @@ def temp_storage(tmp_path_factory):
     mp.setattr(config, "STYLES_DIR", root / "styles")
     mp.setattr(config, "OUTPUTS_DIR", root / "outputs")
     mp.setattr(config, "TEMPLATE_PDF_PATH", root / "template.pdf")
+    mp.setattr(config, "WORD_SHEET_PDF_PATH", root / "word_sheet.pdf")
     yield root
     mp.undo()
 
@@ -38,6 +39,13 @@ def temp_storage(tmp_path_factory):
 def fake_scans(temp_storage) -> list[Path]:
     from make_fake_scan import make_fake_scans
     return make_fake_scans(temp_storage / "fake_scans", seed=7)
+
+
+@pytest.fixture(scope="session")
+def fake_word_scans(temp_storage) -> list[Path]:
+    """Photos of a filled-in word sheet (every word written with a font)."""
+    from make_fake_scan import make_fake_scans
+    return make_fake_scans(temp_storage / "fake_word_scans", seed=11, word_pages=True)
 
 
 @pytest.fixture(scope="session")
