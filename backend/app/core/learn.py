@@ -15,7 +15,8 @@ headers). We don't try to read the words. We only measure geometry:
     ink colour        median colour of your pen
 
 Pipeline per page:
-  1. ink mask (coloured-pen mode drops black printed text and grey shadows)
+  1. ink mask: normalise the photo by its paper colour, then drop ruled
+     lines, margins, red marks and anything off the page
   2. join letters into word blobs with a horizontal dilation
   3. group words into lines
   4. measure each word, then take robust medians over all pages
@@ -70,47 +71,78 @@ class HabitReport:
     words: int
     lines: int
     notes: list[str] = field(default_factory=list)
+    pen: str = "blue"                           # nearest common pen (see snap_pen)
+    measured_rgb: tuple[int, int, int] | None = None  # ink colour as it looked in the photos
 
     def to_dict(self) -> dict:
         return {"habits": self.habits, "ink_rgb": list(self.ink_rgb), "x_height_px": round(self.x_height_px, 1),
-                "pages": self.pages, "words": self.words, "lines": self.lines, "notes": self.notes}
+                "pages": self.pages, "words": self.words, "lines": self.lines, "notes": self.notes,
+                "pen": self.pen, "measured_rgb": list(self.measured_rgb) if self.measured_rgb else None}
 
 
 # ---------------------------------------------------------------------------
 # Step 1: ink mask
 # ---------------------------------------------------------------------------
-def ink_mask(img: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Return (binary ink mask 0/1, used_colour_mode).
+def normalise_paper(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Divide a photo by its own paper colour. Returns (normalised image, paper brightness).
 
-    Dark pixels are found with an adaptive threshold (robust to shadows).
-    If most of them are coloured (a blue/red pen), only coloured pixels are
-    kept, which removes printed black text, spiral binding and grey shadows.
+    A "closing" (dilate then erode) with a disk wider than any pen stroke
+    erases the ink and leaves only the paper, including its shadows and the
+    warm tint of indoor light. Dividing by it makes the paper pure white
+    everywhere, so ink can be found with one fixed threshold.
     """
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    block = max(15, int(img.shape[1] * config.DARK_INK_BLOCK_FRAC) | 1)  # must be odd
-    dark = cv2.adaptiveThreshold(gray, 1, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV,
-                                 block, config.DARK_INK_C)
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    # Coloured ink: saturated AND not too dark (very dark pixels have
-    # meaningless hue/saturation, e.g. black print with a colour cast).
-    colored = dark & ((hsv[..., 1] > config.INK_SATURATION_MIN)
-                      & (hsv[..., 2] > config.INK_VALUE_MIN)).astype(np.uint8)
-    use_colour = colored.sum() > config.COLORED_INK_MIN_FRACTION * max(dark.sum(), 1)
-    if use_colour:
-        # Keep only pixels close to the pen's own hue: drops printed logos in
-        # other colours. (OpenCV hue runs 0..179 and wraps around.)
-        hue = hsv[..., 0].astype(np.int16)
-        pen_hue = int(np.median(hue[colored.astype(bool)]))
-        diff = np.abs(hue - pen_hue)
-        diff = np.minimum(diff, 180 - diff)
-        mask = colored & (diff <= config.INK_HUE_TOLERANCE).astype(np.uint8)
-    else:
-        mask = dark
+    k = max(15, int(img.shape[1] * config.PAPER_KERNEL_FRAC) | 1)  # odd size
+    disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    paper = cv2.medianBlur(cv2.morphologyEx(img, cv2.MORPH_CLOSE, disk), k)
+    norm = np.clip(img.astype(np.float32) / np.maximum(paper, 1) * 255, 0, 255).astype(np.uint8)
+    return norm, cv2.cvtColor(paper, cv2.COLOR_BGR2GRAY)
+
+
+def _straight_lines(mask: np.ndarray) -> np.ndarray:
+    """Long, thin horizontal or vertical runs of ink: printed rules and margins."""
+    h, w = mask.shape
+    tol = config.RULE_TOLERANCE_PX
+    horiz = cv2.morphologyEx(cv2.dilate(mask, np.ones((tol, 1), np.uint8)), cv2.MORPH_OPEN,
+                             np.ones((1, int(w * config.RULE_MIN_LEN_FRAC)), np.uint8))
+    vert = cv2.morphologyEx(cv2.dilate(mask, np.ones((1, tol), np.uint8)), cv2.MORPH_OPEN,
+                            np.ones((int(h * config.RULE_MIN_LEN_FRAC), 1), np.uint8))
+    return (horiz | vert) & mask
+
+
+def ink_mask(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return (binary ink mask 0/1, paper-normalised image).
+
+    Works on phone photos of notebooks: shadows, warm light, ruled lines,
+    red margins and the teacher's red ticks are all removed.
+    """
+    norm, paper = normalise_paper(img)
+    on_paper = paper > config.PAPER_MIN_BRIGHTNESS * np.median(paper)  # not the table
+    darkness = 255 - cv2.cvtColor(norm, cv2.COLOR_BGR2GRAY)
+    mask = ((darkness > config.INK_DARKNESS_MIN) & on_paper).astype(np.uint8)
+    mask &= 1 - _straight_lines(mask)
+    # Red marks: much more red than blue. Skipped if the pen itself is red,
+    # i.e. if most of the darkest ink is red.
+    b, r = norm[..., 0].astype(np.int16), norm[..., 2].astype(np.int16)
+    red = (r - b > config.RED_MARK_MIN) & (mask > 0)
+    core = pen_colour_mask(norm, mask)
+    pen_is_red = core.any() and red[core].mean() > 0.5
+    if not pen_is_red:
+        mask[red] = 0
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     # Ignore a thin frame around the page (photo edges, binder holes).
     m = int(min(mask.shape) * config.PAGE_EDGE_IGNORE_FRAC)
     mask[:m], mask[-m:], mask[:, :m], mask[:, -m:] = 0, 0, 0, 0
-    return mask, bool(use_colour)
+    return mask, norm
+
+
+def pen_colour_mask(norm: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """The darkest ink pixels (stroke centres). Their colour is the pen's colour;
+    the soft edges of strokes pick up the paper's tint, so they are left out."""
+    ink = mask > 0
+    if not ink.any():
+        return ink
+    darkness = 255 - cv2.cvtColor(norm, cv2.COLOR_BGR2GRAY)
+    return ink & (darkness >= np.percentile(darkness[ink], config.PEN_CORE_PERCENTILE))
 
 
 def is_crossed_out(word: "Word", med_density: float, med_xh: float) -> bool:
@@ -119,11 +151,14 @@ def is_crossed_out(word: "Word", med_density: float, med_xh: float) -> bool:
     Two signs, both measured relative to this writer's normal words:
       * scribbled over: much denser than usual AND the dense middle band is
         much taller than a normal x-height (the scribble fills it)
-      * struck through: a long horizontal stroke runs through the middle band
-        (only checked for longer words; single characters like "+" or "7"
-        naturally contain horizontal strokes)
-    Underlines are ignored because they sit below the middle band.
+      * struck through: a long horizontal stroke runs through the MIDDLE of
+        the letters (only checked for longer words; single characters like
+        "+" or "7" naturally contain horizontal strokes)
+    Underlines and the strokes that join letters run along the bottom of the
+    letters, so the top and bottom of the band are left out of the check.
     """
+    if word.w < config.SIZE_MIN_WORD_XH * med_xh:
+        return False  # single symbols like "&" or "R" are naturally dense
     if (word.density > config.CROSSOUT_REL_DENSITY * med_density
             and word.x_height > config.CROSSOUT_REL_BAND * med_xh):
         return True
@@ -132,10 +167,13 @@ def is_crossed_out(word: "Word", med_density: float, med_xh: float) -> bool:
     k = max(5, int(med_xh * config.STRIKE_MIN_LEN_XH))
     # Thicken vertically first so a slightly wavy hand-drawn line still
     # survives an opening with a long horizontal kernel.
-    thick = cv2.dilate(word.mask, np.ones((config.STRIKE_WAVE_TOLERANCE_PX, 1), np.uint8))
+    tol = max(1, round(config.STRIKE_WAVE_TOLERANCE_XH * med_xh))
+    thick = cv2.dilate(word.mask, np.ones((tol, 1), np.uint8))
     horiz = cv2.morphologyEx(thick, cv2.MORPH_OPEN, np.ones((1, k), np.uint8))
-    top = int(word.baseline - word.y - word.x_height)
-    band = horiz[max(top, 0):int(word.baseline - word.y)]
+    margin = config.STRIKE_BAND_MARGIN * word.x_height
+    top = int(word.baseline - word.y - word.x_height + margin)
+    bottom = int(word.baseline - word.y - margin)
+    band = horiz[max(top, 0):max(bottom, 0)]
     if band.size == 0:
         return False
     run = band.any(axis=0).sum()  # columns covered by a long horizontal stroke
@@ -181,6 +219,8 @@ def find_words(mask: np.ndarray) -> tuple[list[Word], float]:
         if ink_px < config.MIN_WORD_AREA_FRAC * H * W:
             continue
         if h > config.MAX_WORD_HEIGHT_FRAC * H or w > 0.9 * W:  # boxes, diagrams, rules
+            continue
+        if h < config.FLAT_BLOB_MAX_H * letter_h and w > 2 * letter_h:  # leftover bit of a ruled line
             continue
         xh, base = _core_band(ink)
         if xh < 3:
@@ -238,6 +278,27 @@ def letter_gaps(word_mask: np.ndarray) -> list[float]:
     return gaps
 
 
+def snap_pen(rgb: tuple[int, int, int]) -> tuple[str, tuple[int, int, int]]:
+    """Name and colour of the common pen closest to a measured ink colour.
+
+    Only the HUE of the measurement is trusted (photos make ink look paler
+    and greyer than it is): nearly colourless ink is black, otherwise the
+    pen whose hue is closest wins.
+    """
+    r, g, b = rgb
+    if max(rgb) - min(rgb) < config.PEN_GREY_CHROMA:
+        return "black", config.PEN_COLOURS["black"]
+
+    def hue(c: tuple[int, int, int]) -> int:
+        px = np.uint8([[list(c)]])
+        return int(cv2.cvtColor(px, cv2.COLOR_RGB2HSV)[0, 0, 0])
+
+    h = hue((r, g, b))
+    best = min((n for n in config.PEN_COLOURS if n != "black"),
+               key=lambda n: min(abs(h - hue(config.PEN_COLOURS[n])), 180 - abs(h - hue(config.PEN_COLOURS[n]))))
+    return best, config.PEN_COLOURS[best]
+
+
 def _clamp(name: str, value: float) -> float:
     lo, hi = HABIT_LIMITS[name]
     return float(min(max(value, lo), hi))
@@ -251,12 +312,13 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
     """
     all_words: list[Word] = []
     all_lines: list[list[Word]] = []
+    page_of_line: list[int] = []  # which page each line came from
     ink_pixels: list[np.ndarray] = []
     debug: list[np.ndarray] = []
     notes: list[str] = []
 
     for idx, img in enumerate(pages):
-        mask, colour_mode = ink_mask(img)
+        mask, norm = ink_mask(img)
         words, _ = find_words(mask)
         if not words:
             notes.append(f"Page {idx + 1}: no handwriting found.")
@@ -269,9 +331,8 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
         lines = group_lines(words, xh)
         all_words += words
         all_lines += lines
-        ink_pixels.append(img[mask.astype(bool)])
-        if not colour_mode:
-            notes.append(f"Page {idx + 1}: pen looks black/grey, printed text may be counted as handwriting.")
+        page_of_line += [idx] * len(lines)
+        ink_pixels.append(norm[pen_colour_mask(norm, mask)])
 
         dbg = img.copy()
         for line in lines:
@@ -295,9 +356,11 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
     if slants:
         h["slant_deg"] = _clamp("slant_deg", float(np.median(slants)))
 
-    word_gaps, tilt, wobble = [], [], []
-    for line in all_lines:
+    word_gaps, tilt, wobble, rel_sizes = [], [], [], []
+    for page_idx, line in zip(page_of_line, all_lines):
         lx = float(np.median([w.x_height for w in line]))
+        if len(line) >= 3:  # word size compared with its own line: photo zoom and perspective cancel out
+            rel_sizes += [w.x_height / lx for w in line if w.w >= config.SIZE_MIN_WORD_XH * lx]
         for a, b in zip(line, line[1:]):
             gap = b.x - (a.x + a.w)
             if 0 < gap < 6 * lx:
@@ -306,12 +369,20 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
             xs = np.array([w.x + w.w / 2 for w in line])
             ys = np.array([w.baseline for w in line])
             slope, icpt = np.polyfit(xs, ys, 1)
-            tilt.append(math.degrees(math.atan(slope)))
+            if xs.max() - xs.min() > config.TILT_MIN_SPAN_XH * lx:  # short lines give noisy tilts
+                tilt.append((page_idx, math.degrees(math.atan(slope))))
             wobble.append(float(np.std(ys - (slope * xs + icpt))) / lx)
     if word_gaps:
         h["word_gap_ratio"] = _clamp("word_gap_ratio", float(np.median(word_gaps)))
-    if tilt:
-        h["line_tilt_deg"] = _clamp("line_tilt_deg", float(np.std(tilt)))
+    if len(tilt) >= 2:
+        # A photo that isn't taken straight on makes every line on that page
+        # lean the same way. Subtract each page's typical tilt; what is left is
+        # how much YOUR lines wander.
+        residual = []
+        for page in {p for p, _ in tilt}:
+            t = np.array([a for p, a in tilt if p == page])
+            residual += list(t - np.median(t))
+        h["line_tilt_deg"] = _clamp("line_tilt_deg", float(np.std(residual)))
     if wobble:
         h["baseline_wobble"] = _clamp("baseline_wobble", float(np.median(wobble)))
 
@@ -321,15 +392,16 @@ def learn_habits(pages: list[np.ndarray]) -> tuple[HabitReport, list[np.ndarray]
 
     # Robust spread (IQR / 1.35 ~ std for normal data), so brackets and digits
     # mixed in with words don't inflate it.
-    sizes = np.array([w.x_height for w in all_words])
-    q1, q3 = np.percentile(sizes, [25, 75])
-    h["size_variation"] = _clamp("size_variation", float((q3 - q1) / 1.35 / np.median(sizes)))
+    if len(rel_sizes) >= 5:
+        q1, q3 = np.percentile(rel_sizes, [25, 75])
+        h["size_variation"] = _clamp("size_variation", float((q3 - q1) / 1.35))
     crossed = sum(w.crossed for w in all_words)
     h["crossout_rate"] = _clamp("crossout_rate", crossed / len(all_words))
 
     ink = np.concatenate(ink_pixels) if ink_pixels else np.empty((0, 3))
     b, g, r = (int(np.median(ink[:, i])) for i in range(3)) if len(ink) else config.DEFAULT_INK_RGB[::-1]
-    report = HabitReport({k: round(v, 3) for k, v in h.items()}, (r, g, b), x_height, len(pages),
-                         len(all_words), len(all_lines), notes)
+    pen_name, pen_rgb = snap_pen((r, g, b))
+    report = HabitReport({k: round(v, 3) for k, v in h.items()}, pen_rgb, x_height, len(pages),
+                         len(all_words), len(all_lines), notes, pen=pen_name, measured_rgb=(r, g, b))
     log.info("Learned habits from %d words / %d lines: %s", len(all_words), len(all_lines), report.habits)
     return report, debug

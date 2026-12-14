@@ -132,3 +132,4 @@ table.habits td:last-child { font-weight: 600; color: var(--accent); }
 .account { display: flex; align-items: center; gap: 10px; }
 .login { max-width: 380px; margin: 40px auto 0; }
 .login form .btn { width: 100%; }
+.swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -1px; border: 1px solid var(--border); }

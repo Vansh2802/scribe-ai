@@ -48,7 +48,13 @@ def _hex_to_rgb(h: str) -> tuple[int, int, int]:
 
 
 def _style_ink_rgb(style: StyleProfile) -> tuple[int, int, int]:
-    """Typical pen colour of the style (used for fallback characters)."""
+    """Typical pen colour of the style (used for fallback characters).
+
+    From the template letters if there are any, else the colour learned from
+    the user's notes, else a default blue.
+    """
+    if not style.glyphs and style.habit_report and style.habit_report.get("ink_rgb"):
+        return tuple(int(c) for c in style.habit_report["ink_rgb"])
     cols = []
     for g in style.glyphs[:30]:
         a = np.asarray(g.image)
@@ -313,7 +319,10 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
         """Baseline y at a given x on the current line (slow drift + tilt)."""
         amp = config.DRIFT_AMPLITUDE_PX * px300 * v
         wave = amp * math.sin(2 * math.pi * at_x / mm(config.DRIFT_WAVELENGTH_MM) + drift_phase)
-        return lines[line_idx] + wave + line_tilt * (at_x - left)
+        # People follow the ruled lines: drift, but never into the next line.
+        limit = config.MAX_LINE_DRIFT * mm(o.line_spacing)
+        offset = max(-limit, min(limit, wave + line_tilt * (at_x - left)))
+        return lines[line_idx] + offset
 
     def build_word(word: str) -> list[Placed]:
         # One size factor per word: some words come out a bit bigger/smaller.
@@ -339,8 +348,9 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
         wobble = rng.gauss(0, habits["baseline_wobble"]) * target_xh * v if learned else 0.0
         x_start = x
         prev: tuple[str, tuple[float, float] | None, int] | None = None  # (char, exit point, line)
+        too_long = width > right - left  # only then may a word be split over two lines
         for g in glyphs:
-            if x + g.image.width > right and x > left:  # word longer than a line
+            if too_long and x + g.image.width > right and x > left:
                 new_line()
             img = g.image
             if opacity < 0.999:
@@ -385,8 +395,9 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
             if mistake_rate and len(word) >= 3 and word.isalpha() and rng.random() < mistake_rate:
                 typo = place_word(build_word(_make_typo(word, rng)))
                 y_mid = line_y(typo[0]) - target_xh / 2
-                _strike(page, typo[0] - 2, typo[1], y_mid, target_xh, strike_colour, rng,
-                        max(2, round(target_xh * config.STRIKE_WIDTH_XH)))
+                # Crossed out with the same pen: at least as thick as the letters' strokes.
+                pen = max(src.pen_width * scale, target_xh * config.STRIKE_WIDTH_XH)
+                _strike(page, typo[0] - 2, typo[1], y_mid, target_xh, strike_colour, rng, max(2, round(pen)))
                 x += word_gap()
             place_word(build_word(word))
             x += word_gap()

@@ -18,10 +18,16 @@ clarity over cleverness.
 
 ## Hybrid style (three layers, can be added in any order)
 1. **Habits from free pages** (`core/learn.py`): any PDF/photo of the user's normal
-   writing. Coloured-pen ink mask (hue-filtered, drops printed headers), word blobs
-   via horizontal dilation, line grouping, then robust medians of: slant (deslant
-   search), word/letter gap, size variation, baseline wobble, line tilt, cross-out
-   rate, ink colour. No OCR: only geometry. Debug overlays are saved per style.
+   writing. Ink mask: divide the photo by its own paper colour (a morphological
+   closing), which removes shadows and warm light. Ink is then whatever is clearly
+   darker than the paper. Long straight lines (ruled lines, margins), red marks
+   and anything off the page are dropped. Then: word blobs via horizontal
+   dilation, line grouping, and robust medians of slant (deslant search),
+   word/letter gap, size variation (each word against its own line), baseline
+   wobble, line tilt (long lines only, minus each page's own lean), cross-out
+   rate, and pen colour (snapped to blue/black/red/green, because photos wash
+   colours out). No OCR: only geometry. Debug overlays are saved per style.
+   Tested on real WhatsApp photos of ruled notebook pages.
 2. **Letter shapes from the template** (as above).
 3. **AI letter model** (`core/glyph_model.py`): a conditional VAE (PyTorch, CPU)
    trained on the template glyphs with augmentation. It generates new variants

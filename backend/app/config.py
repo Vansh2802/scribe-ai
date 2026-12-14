@@ -111,26 +111,42 @@ PDF_RENDER_DPI: int = 200            # PDF pages are rasterised at this resoluti
 # --------------------------------------------------------------------------
 # Habit learning (free handwriting pages -> style statistics)
 # --------------------------------------------------------------------------
-# Ink detection: if the pen is coloured (blue/red...), only saturated pixels
-# count as ink, which drops black printed headers and grey shadows.
-INK_SATURATION_MIN: int = 60         # HSV saturation (0-255) of coloured ink
-COLORED_INK_MIN_FRACTION: float = 0.3  # of dark pixels must be coloured to use colour mode
-DARK_INK_BLOCK_FRAC: float = 0.03    # adaptive threshold block size (fraction of width)
-DARK_INK_C: int = 15                 # adaptive threshold offset
+# Ink detection on phone photos (see learn.ink_mask):
+#   1. divide the photo by its own paper colour -> white paper, no shadows / warm light
+#   2. ink = clearly darker than the paper around it
+#   3. drop long straight lines (ruled lines, margins) and clearly red marks (teacher's ticks)
+PAPER_KERNEL_FRAC: float = 0.025     # paper estimate: closing with a disk this wide (fraction of width)
+PAPER_MIN_BRIGHTNESS: float = 0.6    # darker "paper" than 60 % of the page median = table/shadow, ignored
+INK_DARKNESS_MIN: int = 70           # normalised darkness (0-255) needed to count as ink
+RULE_MIN_LEN_FRAC: float = 0.10      # straight runs longer than 10 % of the page = printed rules
+RULE_TOLERANCE_PX: int = 5           # rules may bend this much (photo of a curved page)
+RED_MARK_MIN: int = 50               # red minus blue (normalised) above this = red mark, not your pen
+PEN_CORE_PERCENTILE: float = 70.0    # pen colour = median of the darkest 30 % of ink pixels
+# Phone photos wash pen colours out, so the measured colour is snapped to the
+# nearest common pen (RGB). Below PEN_GREY_CHROMA the ink counts as black.
+PEN_COLOURS: dict[str, tuple[int, int, int]] = {
+    "blue": (28, 48, 135),
+    "black": (32, 32, 38),
+    "red": (175, 32, 38),
+    "green": (25, 105, 55),
+}
+PEN_GREY_CHROMA: int = 12            # max(R,G,B) - min(R,G,B) of the measured ink
 MIN_WORD_AREA_FRAC: float = 0.00002  # word blobs smaller than this (of page area) = noise
 MAX_WORD_HEIGHT_FRAC: float = 0.12   # taller blobs are diagrams/boxes, ignored
 SLANT_SEARCH_DEG: int = 35           # search slant in [-35, +35] degrees
 CROSSOUT_DENSITY: float = 0.45       # word box this full of ink = scribbled out
-INK_HUE_TOLERANCE: int = 18          # coloured ink: max hue distance from the pen's hue
 PAGE_EDGE_IGNORE_FRAC: float = 0.02  # ignore this frame around each page
-INK_VALUE_MIN: int = 30             # coloured ink must be brighter than this (HSV value)
 CROSSOUT_REL_DENSITY: float = 1.2    # scribble: denser than 1.2x a normal word...
 CROSSOUT_REL_BAND: float = 1.3       # ...and middle band 1.35x taller than x-height
 STRIKE_MIN_WORD_XH: float = 2.5      # only words wider than 2.5 x-heights are checked
 STRIKE_MIN_LEN_XH: float = 1.5       # strike line: horizontal run >= 1.5 x-heights
-STRIKE_WAVE_TOLERANCE_PX: int = 5    # strike lines may wave up/down this much
+STRIKE_WAVE_TOLERANCE_XH: float = 0.2  # strike lines may wave up/down this much (x-heights)
+STRIKE_BAND_MARGIN: float = 0.2     # ignore the top/bottom 20 % of the letters: joining strokes run there
+FLAT_BLOB_MAX_H: float = 0.6        # blobs flatter than 0.6 letter heights and long = bits of ruled line
 STRIKE_MIN_COVER: float = 0.65        # ...covering at least 65 % of the word width
 MIN_WORDS_FOR_STATS: int = 8         # fewer words -> fall back to defaults
+TILT_MIN_SPAN_XH: float = 10.0      # tilt is only measured on lines wider than 10 x-heights
+SIZE_MIN_WORD_XH: float = 2.0       # size changes: only words at least 2 x-heights wide (not '1.' or '-')
 
 # Defaults (used when nothing was learned). Ratios are relative to x-height.
 DEFAULT_HABITS: dict[str, float] = {
@@ -195,6 +211,7 @@ ROTATION_JITTER_DEG: float = 2.0   # +-2 degrees
 BASELINE_JITTER_PX: float = 1.5    # +-1.5 px at 300 DPI (scaled to render DPI)
 DRIFT_AMPLITUDE_PX: float = 4.0    # slow sine drift of the baseline (300 DPI px)
 DRIFT_WAVELENGTH_MM: float = 120.0
+MAX_LINE_DRIFT: float = 0.15      # a line never drifts more than 15 % of the line spacing off its rule
 LETTER_SPACING_MM: float = 0.3     # base gap between letters
 LETTER_SPACING_JITTER_MM: float = 0.35
 WORD_SPACING_MM: float = 3.2       # base gap between words (scaled with x-height)

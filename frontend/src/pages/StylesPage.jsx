@@ -321,6 +321,15 @@ function StyleRow({ style, refresh, onUseStyle }) {
                       </tr>
                     );
                   })}
+                  {detail.habit_report?.ink_rgb && (
+                    <tr>
+                      <td>Pen colour</td>
+                      <td>
+                        <span className="swatch" style={{ background: `rgb(${detail.habit_report.ink_rgb.join(",")})` }} />{" "}
+                        {detail.habit_report.pen || "custom"}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
               {detail.debug_images.length > 0 && (

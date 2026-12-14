@@ -106,3 +106,57 @@ def test_glyph_framing_roundtrip(style):
     back = glyph_model.array_to_glyph(arr, "g", (0, 0, 0), frame)
     # descender survives: part of the glyph is below the baseline
     assert back.image.height - back.baseline_offset > 5
+
+
+def _phone_photo(style) -> np.ndarray:
+    """A ruled notebook page as a phone would photograph it indoors: warm
+    light, a shadow across the page and a red tick from the teacher."""
+    img = render_text(TEXT, style, RenderOptions(seed=4, paper="ruled"), dpi=150)[0]
+    page = np.asarray(img).astype(np.float32)[..., ::-1].copy()  # RGB -> BGR
+    h, w = page.shape[:2]
+    shade = np.linspace(1.0, 0.6, w)[None, :, None]  # darker towards the right
+    warm = np.array([0.72, 0.85, 1.0])[None, None, :]  # less blue, more red (B, G, R)
+    page = page * shade * warm
+    cv2.line(page, (int(w * 0.3), int(h * 0.5)), (int(w * 0.8), int(h * 0.35)), (40, 40, 200), 3)
+    return np.clip(page, 0, 255).astype(np.uint8)
+
+
+def test_learner_handles_phone_photos(style):
+    report, _ = learn_habits([_phone_photo(style)])
+    r, g, b = report.ink_rgb
+    assert b > r  # the blue pen, not the warm paper or the red tick
+    assert report.words > 30
+    assert report.habits["crossout_rate"] < 0.03  # ruled lines are not strike-throughs
+    assert report.habits["line_tilt_deg"] < 1.5
+
+
+def test_words_are_never_split_over_two_lines(style, monkeypatch):
+    """A slanted letter's image can stick out past its spacing. That must not
+    push the end of a word onto the next line ("do" / "g")."""
+    from app.core import render
+    from app.core.learn import find_words, ink_mask
+
+    real_prepare = render._prepare
+
+    def overhanging(*args, **kwargs):
+        p = real_prepare(*args, **kwargs)
+        wider = Image.new("RGBA", (p.image.width + 40, p.image.height), (0, 0, 0, 0))
+        wider.paste(p.image, (0, 0))
+        p.image = wider  # 40 px of transparent overhang, spacing unchanged
+        return p
+
+    monkeypatch.setattr(render, "_prepare", overhanging)
+    text = " ".join(["mmmmmm"] * 60)
+    img = render.render_text(text, style, RenderOptions(seed=1, variation=0, paper="plain"), dpi=150)[0]
+    mask, _ = ink_mask(cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR))
+    widths = sorted(w.w for w in find_words(mask)[0])
+    assert widths[0] > 0.8 * np.median(widths)  # a split word would leave a short piece
+
+
+def test_pen_colour_snaps_to_a_common_pen():
+    from app.core.learn import snap_pen
+
+    assert snap_pen((68, 73, 91))[0] == "blue"     # washed-out blue from a warm photo
+    assert snap_pen((40, 40, 42))[0] == "black"
+    assert snap_pen((150, 40, 50))[0] == "red"
+    assert snap_pen((40, 110, 60))[0] == "green"
