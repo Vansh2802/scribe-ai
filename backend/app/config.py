@@ -200,6 +200,16 @@ LETTER_SPACING_JITTER_MM: float = 0.35
 WORD_SPACING_MM: float = 3.2       # base gap between words (scaled with x-height)
 WORD_SPACING_JITTER: float = 0.25  # +-25 % of word gap
 OPACITY_MIN: float = 0.82          # per-word opacity range at variation=1
+# Joined writing (CPU prototype, core/joins.py): short pen strokes link
+# neighbouring lowercase letters. Not a trained cursive model.
+JOIN_ANCHOR_ZONE_XH: float = 0.3     # look this far (x-heights) into a letter's edge for its exit/entry
+JOIN_EXTRA_GAP_XH: float = 0.15      # extra room between joined letters for the connector
+JOIN_MAX_GAP_XH: float = 1.2         # wider gaps than this are left unjoined
+JOIN_SAG_XH: float = 0.06            # connectors dip slightly below the straight line
+JOIN_SUPERSAMPLE: int = 4            # draw connectors 4x bigger then shrink = smooth edges
+JOIN_TOP_EXIT: str = "bovw"          # these letters leave from the top of the x-height...
+JOIN_TOP_ENTRY: str = "acdgoqs"      # ...and these are entered at the top; others at the baseline
+JOIN_DEFAULT_PEN_PX: float = 6.0     # pen width (300 DPI px) if it can't be measured
 UPPER_FROM_LOWER_SCALE: float = 1.3  # fallback: lowercase glyph used for uppercase
 LOWER_FROM_UPPER_SCALE: float = 0.78
 

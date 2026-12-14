@@ -20,6 +20,10 @@ in with email and password, and each person only sees their own styles
 
 Then on **Write**, paste your assignment (up to 20,000 characters) and download
 a PDF. Toggles let you switch habits, mistakes and AI variants on or off.
+**Join letters (experimental)** links neighbouring lowercase letters with short
+pen strokes in your ink and pen width, so words look written in one go. It is a
+geometric prototype: the letters themselves don't change shape the way real
+cursive does. From the command line, add `--joined` to `scripts\render_text.py`.
 
 ## Quick start (one command)
 

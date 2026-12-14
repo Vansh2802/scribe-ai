@@ -26,13 +26,15 @@ def main() -> None:
     parser.add_argument("--variation", type=float, default=0.6)
     parser.add_argument("--ink", default=None, help="hex colour, e.g. #1a237e")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--joined", action="store_true", help="link lowercase letters (cursive prototype)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     text = args.file.read_text(encoding="utf-8") if args.file else args.text
     if not text:
         parser.error("give --text or --file")
-    opts = RenderOptions(paper=args.paper, variation=args.variation, ink_color=args.ink, seed=args.seed)
+    opts = RenderOptions(paper=args.paper, variation=args.variation, ink_color=args.ink, seed=args.seed,
+                         joined=args.joined)
     pages = render_text(text, load_style(args.style), opts)
     for p in save_png(pages, args.out, stem=f"{args.style}_page"):
         print(f"PNG: {p}")

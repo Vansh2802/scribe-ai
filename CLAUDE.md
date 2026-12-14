@@ -30,8 +30,10 @@ clarity over cleverness.
 - `render.py` applies the habits as ratios of x-height. Slant is applied as
   (learned − template slant) so letters aren't leaned twice. Mistakes are typos
   struck through at the learned rate, capped by `MISTAKE_RATE_CAP`.
-- Limits to be honest about: joined cursive is not reproduced (letters are placed
-  individually), and cross-out detection is heuristic.
+- Limits to be honest about: real joined cursive is not reproduced. Letters are
+  placed individually, and the optional `joined` mode only draws connector
+  strokes between them, so letter shapes don't change with their neighbours.
+  Cross-out detection is also heuristic.
 
 ## Folder map
 - `backend/app/config.py`: the single source of truth for all numbers and paths.
@@ -49,6 +51,12 @@ clarity over cleverness.
   - `images.py`: loads any upload (JPG/PNG/PDF) as page images.
   - `learn.py`: learns habits from free handwriting pages.
   - `glyph_model.py`: the CVAE letter model (training and generation).
+  - `joins.py`: joined writing, a CPU prototype that uses geometry only. It finds
+    each lowercase letter's exit point (right edge) and entry point (left edge)
+    inside the x-height band, then draws a quadratic Bezier pen stroke between
+    them. The pen width is measured from the user's letters with a distance
+    transform. `render.py` applies it when the option `joined` is on (off by
+    default).
   - `db.py`: MongoDB (pymongo). `users` (email, bcrypt hash) and `styles`
     (`_id` = style_id, `owner_id`). Only ownership lives in Mongo; glyphs, meta.json
     and the model stay on disk.
@@ -109,4 +117,6 @@ Frontend (from frontend\): `npm install`, then `npm run dev` (http://localhost:5
 - **Done:** habits learned from free pages, and the CVAE letter model.
 - **Done:** MongoDB plus user accounts (email + password, JWT in an httpOnly
   cookie), so styles belong to users.
-- **Later:** joined cursive (needs a large generative model trained on a GPU).
+- **Done (prototype):** joined letters, using geometric connectors (`joins.py`).
+- **Later:** true joined cursive, where letter shapes change with their
+  neighbours. This needs a large generative model trained on a GPU.

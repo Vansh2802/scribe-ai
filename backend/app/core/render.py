@@ -23,6 +23,7 @@ import numpy as np
 from PIL import Image, ImageFont
 
 from app import config
+from app.core import joins
 from app.core.charset import mm_to_px
 from app.core.paper import make_paper
 from app.core.style_store import Glyph, StyleProfile
@@ -38,6 +39,7 @@ class Placed:
     baseline: float   # px from top of image to baseline
     advance: float    # horizontal space it takes (image width + letter gap)
     dx: float = 0.0   # paste offset so a slanted glyph keeps its foot in place
+    char: str = ""    # which character this is (joined writing needs it)
 
 
 def _hex_to_rgb(h: str) -> tuple[int, int, int]:
@@ -70,6 +72,7 @@ class GlyphSource:
 
     def __init__(self, style: StyleProfile, generator=None) -> None:
         self.by_char = style.by_char()
+        self.glyphs_list = style.glyphs
         # With no letters yet (style learned from pages only) every character
         # comes from the fallback font, drawn at a fixed reference size.
         self.x_height = style.avg_x_height if style.glyphs else config.NO_GLYPH_X_HEIGHT
@@ -78,6 +81,14 @@ class GlyphSource:
         self.last_variant: dict[str, int] = {}
         self._font_cache: dict[str, Glyph] = {}
         self.warned: set[str] = set()
+        self._pen: float | None = None
+
+    @property
+    def pen_width(self) -> float:
+        """Stroke width of the user's letters (glyph px), measured once."""
+        if self._pen is None:
+            self._pen = joins.pen_width(self.glyphs_list) if self.glyphs_list else config.JOIN_DEFAULT_PEN_PX
+        return self._pen
 
     def _font_glyph(self, ch: str) -> Glyph:
         """Render a character with a normal font, sized to the style."""
@@ -153,7 +164,7 @@ def _prepare(glyph: Glyph, scale: float, rng: random.Random, v: float,
         img = img.rotate(angle, resample=Image.BICUBIC, expand=True)
         baseline += (img.height - before_h) / 2  # rotation around centre grows the image evenly
         dx -= (img.width - before_w) / 2
-    return Placed(img, baseline, w + letter_gap, dx)
+    return Placed(img, baseline, w + letter_gap, dx, glyph.char)
 
 
 # Cache of loaded AI models: (path, file mtime) -> GlyphGenerator
@@ -308,10 +319,14 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
         # One size factor per word: some words come out a bit bigger/smaller.
         word_scale = scale * max(0.7, 1 + rng.gauss(0, habits["size_variation"]) * v) if learned else scale
         out = []
-        for ch in word:
+        for i, ch in enumerate(word):
             g, extra = src.get(ch, rng)
             gap = letter_gap_px + mm(rng.uniform(-1, 1) * config.LETTER_SPACING_JITTER_MM * v) * rel
-            out.append(_prepare(g, word_scale * extra, rng, v, ink, gap, slant))
+            if o.joined and i + 1 < len(word) and joins.can_join(ch, word[i + 1]):
+                gap += config.JOIN_EXTRA_GAP_XH * target_xh  # room for the connecting stroke
+            placed = _prepare(g, word_scale * extra, rng, v, ink, gap, slant)
+            placed.char = ch  # the glyph may be a fallback for another case
+            out.append(placed)
         return out
 
     def place_word(glyphs: list[Placed]) -> tuple[float, float]:
@@ -323,6 +338,7 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
         opacity = 1 - rng.uniform(0, 1 - config.OPACITY_MIN) * v
         wobble = rng.gauss(0, habits["baseline_wobble"]) * target_xh * v if learned else 0.0
         x_start = x
+        prev: tuple[str, tuple[float, float] | None, int] | None = None  # (char, exit point, line)
         for g in glyphs:
             if x + g.image.width > right and x > left:  # word longer than a line
                 new_line()
@@ -332,9 +348,24 @@ def render_text(text: str, style: StyleProfile, options: RenderOptions | None = 
                 img.putalpha(img.getchannel("A").point(lambda a: int(a * opacity)))
             jitter = rng.uniform(-1, 1) * config.BASELINE_JITTER_PX * px300 * v
             top = line_y(x) - g.baseline + jitter + wobble
-            page.alpha_composite(img, (int(round(x + g.dx)), int(round(top))))
+            pos = (int(round(x + g.dx)), int(round(top)))
+            page.alpha_composite(img, pos)
+            if o.joined:
+                prev = join_to_previous(g, pos, prev, opacity)
             x += g.advance
         return x_start, x
+
+    def join_to_previous(g: Placed, pos: tuple[int, int], prev, opacity: float):
+        """Joined writing: connect this letter to the one before it. Returns this letter's join info."""
+        xh = target_xh  # x-height on the page
+        entry, exit_ = joins.anchors(g.image, g.baseline, xh, g.char, prev[0] if prev else "")
+        if prev and prev[1] and entry and prev[2] == line_idx and joins.can_join(prev[0], g.char):
+            start = prev[1]
+            end = (entry[0] + pos[0], entry[1] + pos[1])
+            pen = src.pen_width * scale
+            joins.draw_connector(page, start, end, pen, xh, strike_colour, opacity)
+        out = (exit_[0] + pos[0], exit_[1] + pos[1]) if exit_ else None
+        return g.char, out, line_idx
 
     def word_gap() -> float:
         return word_gap_px * (1 + rng.uniform(-1, 1) * config.WORD_SPACING_JITTER * v)

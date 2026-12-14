@@ -15,6 +15,7 @@ const DEFAULT_OPTIONS = {
   use_habits: true, // spacing/slant/wobble learned from your notes
   mistakes: true, // occasional crossed-out typo, at your own rate
   ai_letters: true, // mix in new letter variants from the trained model
+  joined: false, // link lowercase letters with pen strokes (cursive prototype)
 };
 const MAX_CHARS = 20000; // a full assignment
 const PREVIEW_DELAY_MS = 500; // wait for the user to stop typing
@@ -213,6 +214,7 @@ function OptionsPanel({ opts, set, reset }) {
         <Toggle label="Use my habits (spacing, slant, wobble)" checked={opts.use_habits} onChange={(v) => set("use_habits", v)} />
         <Toggle label="Add my kind of mistakes (crossed-out words)" checked={opts.mistakes} onChange={(v) => set("mistakes", v)} />
         <Toggle label="AI letter variants" checked={opts.ai_letters} onChange={(v) => set("ai_letters", v)} />
+        <Toggle label="Join letters (cursive, experimental)" checked={opts.joined} onChange={(v) => set("joined", v)} />
       </div>
 
       <div className="seed">

@@ -22,6 +22,7 @@ class RenderOptions(BaseModel):
     use_habits: bool = Field(True, description="Apply spacing/slant/wobble learned from your pages")
     mistakes: bool = Field(True, description="Occasionally write a crossed-out typo (rate learned from your pages)")
     ai_letters: bool = Field(True, description="Mix in new letter variants from the trained AI model")
+    joined: bool = Field(False, description="Link neighbouring lowercase letters with pen strokes (cursive prototype)")
 
     @field_validator("ink_color")
     @classmethod
